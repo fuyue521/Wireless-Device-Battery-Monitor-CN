@@ -7,44 +7,73 @@
 // HaloBattery only asks over the receiver while the keyboard is being typed on, so a sleeping keyboard is
 // not woken. This app does not watch keyboard input, so it asks at most every 10 minutes over the receiver
 // instead (every poll on the cable, which powers the keyboard anyway).
+// PD87M (FK5275 family) shares the receiver identity and FF1C:0092 channel. Protocol source: Wireshark +
+// USBPcap capture of the Xuanpai local PD87M driver's FK5275 communication, plus unplugged/charging
+// hardware probes. See docs/pd87m_protocol.md for the captured frames and verification results.
+// Its official 64-byte status request starts 04 20 00 1A 06 00 00 00. The reply echoes that header,
+// with percent at byte 8 and charging at byte 9 (0 unplugged, 1 charging, both captured at 53%).
+// PD87M also accepts the ATK request, but uses the captured query on each normal application poll.
 #include "drivers.h"
 
-#include <map>
+#include <algorithm>
 
 namespace {
 
 constexpr USHORT kVid = 0x320F, kReceiver = 0x5088, kCable = 0x5055;
 constexpr ULONGLONG kReceiverIntervalMs = 10 * 60 * 1000;
 
-bool ReadBattery(const HidColl& c, int& percent, bool& charging) {
+bool ReadBattery(const HidColl& c, int& percent, bool& charging, bool pd87m) {
     static USHORT seq = 0;
     seq = (USHORT)(seq % 0xFFFF + 1);
     HidDev d;
     if (!d.Open(c)) return false;
     d.Flush();
-    std::vector<BYTE> req(32, 0);
+    std::vector<BYTE> req(pd87m ? 64 : 32, 0);
     req[0] = 0x04;
-    req[1] = (BYTE)(seq & 0xFF);
-    req[2] = (BYTE)(seq >> 8);
+    req[1] = pd87m ? 0x20 : (BYTE)(seq & 0xFF);
+    req[2] = pd87m ? 0 : (BYTE)(seq >> 8);
     req[3] = 0x1A;
-    if (!d.Write(req)) return false;
+    if (pd87m) req[4] = 0x06;
     ULONGLONG end = GetTickCount64() + 1000;
+    if (!d.Write(req, 500)) return false;
     std::vector<BYTE> r;
-    while ((LONGLONG)end - (LONGLONG)GetTickCount64() > 0) {
-        int n = d.Read(r, 100);
-        if (n < 10 || r[0] != 0x04 || r[1] != (BYTE)(seq & 0xFF) || r[2] != (BYTE)(seq >> 8) || r[3] != 0x1A || r[5] || r[6])
+    for (;;) {
+        int left = (int)((LONGLONG)end - (LONGLONG)GetTickCount64());
+        if (left <= 0) return false;
+        int n = d.Read(r, std::min(left, 100));
+        if (n < 10 || r[0] != 0x04 || r[1] != req[1] || r[2] != req[2] || r[3] != 0x1A || r[5] || r[6])
             continue;
-        if (r[8] > 100 || r[9] > 2) return false;
+        if (pd87m && (n != 64 || !std::equal(req.begin(), req.begin() + 8, r.begin()))) continue;
+        if (r[8] > 100 || r[9] > (pd87m ? 1 : 2)) return false;
         percent = r[8];
         charging = r[9] == 1 || r[9] == 2;
         return true;
     }
-    return false;
+}
+
+void PollPd87m(PollContext& ctx) {
+    if (ctx.IsClaimed(kVid, kReceiver)) return;
+    for (const HidColl* c : ctx.Find(kVid, kReceiver, [](const HidColl& c) {
+             return c.iface == 1 && c.page() == 0xFF1C && c.usage() == 0x0092 &&
+                    c.inLen() == 64 && c.outLen() == 64;
+         })) {
+        if (_wcsicmp(HidProduct(*c).c_str(), L"PD87M 2.4G") != 0) continue;
+        DeviceStatus s;
+        s.key = L"pd87m:5088";
+        s.name = L"PD87M";
+        s.kind = DeviceKind::Keyboard;
+        s.via = L"2.4 GHz receiver";
+        s.graceSec = 1800;
+        if (!ReadBattery(*c, s.percent, s.charging, true)) s.asleep = true;
+        ctx.Add(s, kVid, kReceiver);
+        return;
+    }
 }
 
 }  // namespace
 
 void PollAtkKeyboard(PollContext& ctx) {
+    PollPd87m(ctx);
     static ULONGLONG lastAsk = 0;
     static int lastPercent = -1;
     static bool lastCharging = false;
@@ -68,7 +97,7 @@ void PollAtkKeyboard(PollContext& ctx) {
             bool charging = false;
             if (ask) {
                 lastAsk = now;
-                if (ReadBattery(*c, percent, charging)) {
+                if (ReadBattery(*c, percent, charging, false)) {
                     lastPercent = percent;
                     lastCharging = charging;
                 }
