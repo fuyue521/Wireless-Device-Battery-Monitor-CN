@@ -31,7 +31,7 @@ bool IsVxeR1(USHORT vid, USHORT pid) {
 bool IsCable(USHORT vid, USHORT pid) {
     bool hecate_cable = vid == 0x35BB && (pid == 0xD3FA || pid == 0xD3FC || pid == 0xD3FD);
     return (vid == 0x33E4 && GWolvesIsCable(pid)) || hecate_cable ||
-           (vid == 0x3554 && (pid == 0xF55E || pid == 0xF58C || pid == 0xF58F || pid == 0xF506));
+           (vid == 0x3554 && (pid == 0xF55E || pid == 0xF58C || pid == 0xF58F || pid == 0xF506 || pid == 0xF515));
 }
 
 BYTE Checksum(const BYTE* b) {
