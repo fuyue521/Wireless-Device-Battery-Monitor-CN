@@ -81,6 +81,8 @@ test:
 	./build/semico_driver_test.exe
 	$(CXX) $(CXXFLAGS) tests/steelseries_driver_test.cpp src/drivers/steelseries.cpp -o build/steelseries_driver_test.exe
 	./build/steelseries_driver_test.exe
+	$(CXX) $(CXXFLAGS) tests/pmo_wave75_driver_test.cpp src/drivers/pmo_wave75.cpp -o build/pmo_wave75_driver_test.exe
+	./build/pmo_wave75_driver_test.exe
 	@# tests/ is the source of truth: the runs above start from an empty build/*_test.exe, so any test
 	@# file without a line in this recipe is caught here instead of silently never running. linux_hid
 	@# is skipped because it needs the Linux shim in src/linux, which this toolchain does not build.
