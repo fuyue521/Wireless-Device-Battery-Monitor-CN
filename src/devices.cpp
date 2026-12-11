@@ -68,6 +68,7 @@ std::vector<DeviceStatus> PollAllDevices() {
     PollFinalmouse(ctx);
     PollNinjutso(ctx);
     PollSprime(ctx);
+    PollVgnV98Pro(ctx);
     PollRongyuan(ctx);
     PollSonix(ctx);
     PollSemico(ctx);
