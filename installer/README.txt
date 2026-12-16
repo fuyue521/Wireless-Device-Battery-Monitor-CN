@@ -33,3 +33,4 @@ Wireless Battery 的简体中文本地化版本。
 原作者：krisgfx（https://github.com/krisgfx9）
 原项目：https://github.com/krisgfx9/Wireless-Device-Battery-Monitor
 随附的 HeadsetControl 4.3.0 版权归其贡献者所有，见 THIRD_PARTY_NOTICES.txt。
+
