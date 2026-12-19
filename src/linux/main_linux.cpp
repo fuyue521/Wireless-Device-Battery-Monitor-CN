@@ -50,13 +50,13 @@ struct State {
     GDBusConnection* conn = nullptr;
     GVariant* pixmap = nullptr;           // a(iiay), cached for SNI property reads
     std::string tooltip = "Wireless Battery";
-    std::vector<DeviceStatus> devices;
+    std::vector<DeviceSnapshot> devices;
     std::vector<std::string> deviceActions;
     std::vector<MenuNode> menuNodes;  // com.canonical.dbusmenu tree (id 0 is the root)
     int menuRevision = 0;
     std::mutex mu;
     std::condition_variable cv;
-    std::vector<DeviceStatus> pending;
+    std::vector<DeviceObservation> pending;
     std::atomic<bool> stop{ false };
     bool wake = false;
     std::set<std::wstring> hidden;
@@ -64,6 +64,7 @@ struct State {
     bool autostart = false;
 };
 State g;
+Reconciler g_reconciler;
 
 // ---- settings (GKeyFile under $XDG_CONFIG_HOME) ------------------------------------------------
 
@@ -175,11 +176,13 @@ GVariant* RenderPixmap(int pct, bool charging, bool dim, bool low) {
 
 // ---- presentation state -----------------------------------------------------------------------
 
-std::wstring StatusText(const DeviceStatus& s) {
+std::wstring StatusText(const DeviceSnapshot& snapshot) {
+    const auto& s = snapshot.status;
     if (!s.connected) return L"off / not connected";
     std::wstring t;
     if (!s.levelText.empty() && s.percent >= 0) t = s.levelText;
     else if (s.percent >= 0) t = std::to_wstring(s.percent) + L"%";
+    else if (snapshot.lastPercent >= 0) t = std::to_wstring(snapshot.lastPercent) + L"% (last known)";
     else t = L"unknown";
     if (!s.detail.empty() && s.percent >= 0) t += L" (" + s.detail + L")";
     if (s.charging) t += L", charging";
@@ -187,8 +190,9 @@ std::wstring StatusText(const DeviceStatus& s) {
     return t;
 }
 
-bool IsVisible(const DeviceStatus& s) {
-    if (g.hidden.count(s.key)) return false;
+bool IsVisible(const DeviceSnapshot& snapshot) {
+    const auto& s = snapshot.status;
+    if (g.hidden.count(snapshot.identity.key)) return false;
     if (g.hideLastKnown && (s.asleep || (s.percent < 0))) return false;
     return true;
 }
@@ -274,15 +278,15 @@ void RebuildMenu() {
     g.deviceActions.clear();
     g.menuNodes.clear();
 
-    std::vector<const DeviceStatus*> list;
+    std::vector<const DeviceSnapshot*> list;
     for (const auto& s : g.devices) if (IsVisible(s)) list.push_back(&s);
-    std::sort(list.begin(), list.end(), [](const DeviceStatus* a, const DeviceStatus* b) {
-        int ka = KindOrder(a->kind), kb = KindOrder(b->kind);
-        return ka != kb ? ka < kb : a->name < b->name;
+    std::sort(list.begin(), list.end(), [](const DeviceSnapshot* a, const DeviceSnapshot* b) {
+        int ka = KindOrder(a->status.kind), kb = KindOrder(b->status.kind);
+        return ka != kb ? ka < kb : a->status.name < b->status.name;
     });
     int shown = 0;
     for (const auto* s : list) {
-        std::string label = WideToUtf8(s->name) + ": " + WideToUtf8(StatusText(*s));
+        std::string label = WideToUtf8(s->status.name) + ": " + WideToUtf8(StatusText(*s));
         std::string action = "device-" + std::to_string(shown);
         AddMenuNode(0, label, action);
         g.deviceActions.push_back(action);
@@ -312,13 +316,14 @@ void RecomputePresentation() {
     for (const auto& s : g.devices) {
         if (!IsVisible(s)) continue;
         any = true;
-        if (s.percent >= 0) pct = s.percent;
+        const auto& st = s.status;
+        if (st.percent >= 0) pct = st.percent;
         else dim = true;
-        charging |= s.charging;
-        if (s.percent >= 0 && s.percent <= kLowBattery && !s.charging) low = true;
+        charging |= st.charging;
+        if (st.percent >= 0 && st.percent <= kLowBattery && !st.charging) low = true;
         if (tip != "Wireless Battery") tip += "\n";
         else tip = "";
-        tip += WideToUtf8(s.name) + ": " + WideToUtf8(StatusText(s));
+        tip += WideToUtf8(st.name) + ": " + WideToUtf8(StatusText(s));
     }
     if (!any) { pct = -1; tip = "Wireless Battery\nNo devices with battery info found"; }
     if (g.pixmap) g_variant_unref(g.pixmap);
@@ -331,10 +336,13 @@ void RecomputePresentation() {
 }
 
 void ApplyResults() {
+    std::vector<DeviceObservation> observations;
     {
         std::lock_guard<std::mutex> lock(g.mu);
-        g.devices.swap(g.pending);
+        observations.swap(g.pending);
     }
+    auto result = g_reconciler.Reconcile(observations, GetTickCount64());
+    g.devices = std::move(result.snapshots);
     RecomputePresentation();
 }
 
@@ -406,7 +414,8 @@ static GVariant* sni_get_property(GDBusConnection*, const gchar*, const gchar*, 
     if (!strcmp(name, "ItemIsMenu")) return g_variant_new_boolean(TRUE);
     if (!strcmp(name, "Status")) {
         bool low = false;
-        for (const auto& s : g.devices) low |= (s.percent >= 0 && s.percent <= kLowBattery && !s.charging);
+        for (const auto& s : g.devices)
+            low |= (s.status.percent >= 0 && s.status.percent <= kLowBattery && !s.status.charging);
         return g_variant_new_string(low ? "NeedsAttention" : (g.devices.empty() ? "Passive" : "Active"));
     }
     return nullptr;
@@ -569,14 +578,14 @@ void OnToggleAutostart(GSimpleAction* action, GVariant*, gpointer) {
 
 void OnDevice(GSimpleAction*, GVariant*, gpointer data) {
     size_t index = (size_t)(intptr_t)data;
-    std::vector<const DeviceStatus*> list;
+    std::vector<const DeviceSnapshot*> list;
     for (const auto& s : g.devices) if (IsVisible(s)) list.push_back(&s);
-    std::sort(list.begin(), list.end(), [](const DeviceStatus* a, const DeviceStatus* b) {
-        int ka = KindOrder(a->kind), kb = KindOrder(b->kind);
-        return ka != kb ? ka < kb : a->name < b->name;
+    std::sort(list.begin(), list.end(), [](const DeviceSnapshot* a, const DeviceSnapshot* b) {
+        int ka = KindOrder(a->status.kind), kb = KindOrder(b->status.kind);
+        return ka != kb ? ka < kb : a->status.name < b->status.name;
     });
     if (index >= list.size()) return;
-    auto key = list[index]->key;
+    auto key = list[index]->identity.key;
     if (!g.hidden.erase(key)) g.hidden.insert(key);
     SaveSettings();
     RecomputePresentation();
@@ -601,7 +610,7 @@ void OnActivate(GApplication*) {
 
 void Worker() {
     while (!g.stop) {
-        std::vector<DeviceStatus> result = PollAllDevices();
+        std::vector<DeviceObservation> result = PollAllObservations();
         {
             std::lock_guard<std::mutex> lock(g.mu);
             g.pending = std::move(result);
@@ -625,7 +634,7 @@ int ListToConsole(bool dump) {
     if (result.snapshots.empty()) printf("No devices with battery info found.\n");
     for (const auto& snapshot : result.snapshots) {
         const DeviceStatus& s = snapshot.status;
-        std::wstring line = s.name + L"  [" + s.via + L"]  " + StatusText(s);
+        std::wstring line = s.name + L"  [" + s.via + L"]  " + StatusText(snapshot);
         if (s.millivolts) line += L", " + std::to_wstring(s.millivolts) + L" mV";
         line += L"   (" + s.key + L")\n";
         std::string u = WideToUtf8(line);

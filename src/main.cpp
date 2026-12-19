@@ -66,16 +66,15 @@ bool g_brandColors = false;  // off by default; known brands get their color (Ra
 
 struct TrayEntry {
     UINT uid = 0;
-    DeviceStatus st;
-    int lastPct = -1;        // last known percentage, kept while the device sleeps
-    ULONGLONG lastSeen = 0;
-    int miss = 0;            // consecutive passes that did not report this device
+    std::wstring key;
     bool added = false;
     bool lowWarned = false;
     std::wstring iconSig;    // what the current icon shows, to avoid needless redraws
     HICON icon = nullptr;
 };
 std::map<std::wstring, TrayEntry> g_entries;
+std::map<std::wstring, DeviceSnapshot> g_snapshots;  // latest reconciliation output, keyed by identity
+Reconciler g_reconciler;
 bool g_placeholder = false;
 HICON g_placeholderIcon = nullptr;
 
@@ -85,6 +84,11 @@ UINT StableId(const std::wstring& key) {
     UINT h = 2166136261u;
     for (wchar_t c : key) { h ^= c; h *= 16777619u; }
     return (h & 0x7FFFFFFF) | 0x100;
+}
+
+const DeviceSnapshot* SnapshotFor(const std::wstring& key) {
+    auto it = g_snapshots.find(key);
+    return it == g_snapshots.end() ? nullptr : &it->second;
 }
 
 bool ReadLightTaskbar() {
@@ -156,7 +160,11 @@ void SaveOrder() {
 }
 
 bool IsEntryHidden(const TrayEntry& e) {
-    return IsHidden(e.st.key) || (g_hideLastKnown && (e.st.asleep || (e.st.percent < 0 && e.lastPct >= 0)));
+    if (IsHidden(e.key)) return true;
+    const DeviceSnapshot* snapshot = SnapshotFor(e.key);
+    if (!snapshot) return false;
+    const auto& s = snapshot->status;
+    return g_hideLastKnown && (s.asleep || (s.percent < 0 && snapshot->lastPercent >= 0));
 }
 
 bool LoadBoolSetting(const wchar_t* name, bool defaultVal) {
@@ -360,13 +368,13 @@ void CopyTip(wchar_t* dst, size_t cap, const std::wstring& s) {
     dst[cap - 1] = 0;
 }
 
-std::wstring StatusText(const TrayEntry& e) {
-    const auto& s = e.st;
+std::wstring StatusText(const DeviceSnapshot& snapshot) {
+    const auto& s = snapshot.status;
     if (!s.connected) return T(L"off / not connected");
     std::wstring t;
     if (!s.levelText.empty() && s.percent >= 0) t = T(s.levelText);
     else if (s.percent >= 0) t = std::to_wstring(s.percent) + L"%";
-    else if (e.lastPct >= 0) t = TF(L"{percent}% (last known)", { { L"percent", std::to_wstring(e.lastPct) } });
+    else if (snapshot.lastPercent >= 0) t = TF(L"{percent}% (last known)", { { L"percent", std::to_wstring(snapshot.lastPercent) } });
     else t = T(L"unknown");
     if (!s.detail.empty() && s.percent >= 0) t += L" (" + s.detail + L")";
     if (s.charging) t += std::wstring(L", ") + T(L"charging");
@@ -422,13 +430,15 @@ void UpdatePlaceholder() {
 }
 
 void ApplyEntry(TrayEntry& e) {
-    const auto& s = e.st;
+    const DeviceSnapshot* snapshot = SnapshotFor(e.key);
+    if (!snapshot) return;
+    const auto& s = snapshot->status;
     bool visible = s.connected && !g_useWidget && !IsEntryHidden(e);
     if (!visible) {
         if (e.added) { TrayDelete(e.uid); e.added = false; }
         return;
     }
-    int shown = s.percent >= 0 ? s.percent : e.lastPct;
+    int shown = s.percent >= 0 ? s.percent : snapshot->lastPercent;
     bool dim = s.percent < 0;
     Accent accent = AccentFor(s);
     std::wstring sig = std::to_wstring(shown) + (s.charging ? L"c" : L"") + (dim ? L"d" : L"") + (g_lightTaskbar ? L"l" : L"k") +
@@ -444,7 +454,7 @@ void ApplyEntry(TrayEntry& e) {
         }
         // A failed render with an icon already on screen keeps the old one and tries again next tick.
     }
-    std::wstring tip = s.name + L"\n" + StatusText(e);
+    std::wstring tip = s.name + L"\n" + StatusText(*snapshot);
 
     const wchar_t* infoTitle = nullptr;
     std::wstring info;
@@ -469,7 +479,10 @@ int KindOrder(DeviceKind k) {  // default order: headset first, then mouse, ...
     }
 }
 
-bool IsShown(const TrayEntry& e) { return e.st.connected && !IsEntryHidden(e); }
+bool IsShown(const TrayEntry& e) {
+    const DeviceSnapshot* snapshot = SnapshotFor(e.key);
+    return snapshot && snapshot->status.connected && !IsEntryHidden(e);
+}
 
 // Entries in left-to-right order: the user's order first, then the rest by type and name. Works the
 // same for every kind of device (receivers, Bluetooth, controllers, HeadsetControl) as it only uses
@@ -479,15 +492,19 @@ std::vector<TrayEntry*> OrderedEntries(bool shownOnly) {
     for (auto& [k, e] : g_entries)
         if (!shownOnly || IsShown(e)) list.push_back(&e);
     auto rank = [](const TrayEntry* e) {
-        auto it = std::find(g_order.begin(), g_order.end(), e->st.key);
+        auto it = std::find(g_order.begin(), g_order.end(), e->key);
         return it == g_order.end() ? INT_MAX : (int)(it - g_order.begin());
     };
     std::stable_sort(list.begin(), list.end(), [&](const TrayEntry* a, const TrayEntry* b) {
         int ra = rank(a), rb = rank(b);
         if (ra != rb) return ra < rb;
-        int ka = KindOrder(a->st.kind), kb = KindOrder(b->st.kind);
+        const DeviceSnapshot* sa = SnapshotFor(a->key);
+        const DeviceSnapshot* sb = SnapshotFor(b->key);
+        if (!sa || !sb) return a->key < b->key;
+        int ka = KindOrder(sa->status.kind), kb = KindOrder(sb->status.kind);
         if (ka != kb) return ka < kb;
-        return a->st.name != b->st.name ? a->st.name < b->st.name : a->st.key < b->st.key;  // same name: keep a fixed order
+        return sa->status.name != sb->status.name ? sa->status.name < sb->status.name
+                                                  : a->key < b->key;  // same name: keep a fixed order
     });
     return list;
 }
@@ -497,72 +514,57 @@ void UpdateWidget() {
     std::vector<TrayEntry*> list = OrderedEntries(true);
     // Two devices of one kind share an icon: give each a tiny caption so they can be told apart.
     std::vector<LabelInput> labelIn;
-    for (auto* e : list) labelIn.push_back({ e->st.kind, e->st.name });
+    for (auto* e : list) {
+        const DeviceSnapshot* snapshot = SnapshotFor(e->key);
+        if (snapshot) labelIn.push_back({ snapshot->status.kind, snapshot->status.name });
+    }
     std::vector<std::wstring> labels = ShortLabels(labelIn, 3);
     std::vector<WidgetItem> items;
     std::wstring tip;
     for (auto* e : list) {
+        const DeviceSnapshot* snapshot = SnapshotFor(e->key);
+        if (!snapshot) continue;
+        const auto& s = snapshot->status;
         WidgetItem it;
-        it.key = e->st.key;
-        it.kind = e->st.kind;
-        it.percent = e->st.percent >= 0 ? e->st.percent : e->lastPct;
-        if (e->st.percent >= 0) it.text = T(e->st.levelText);
-        it.charging = e->st.charging;
-        it.dim = e->st.percent < 0;
+        it.key = e->key;
+        it.kind = s.kind;
+        it.percent = s.percent >= 0 ? s.percent : snapshot->lastPercent;
+        if (s.percent >= 0) it.text = T(s.levelText);
+        it.charging = s.charging;
+        it.dim = s.percent < 0;
         it.low = !it.charging && it.percent >= 0 && it.percent <= LOW_BATTERY;
-        it.bluetooth = e->st.via == L"Bluetooth";
+        it.bluetooth = s.via == L"Bluetooth";
         it.label = labels[items.size()];
-        it.accent = AccentFor(e->st);
+        it.accent = AccentFor(s);
         items.push_back(it);
         if (!tip.empty()) tip += L"\n";
-        tip += e->st.name + L": " + StatusText(*e);
+        tip += s.name + L": " + StatusText(*snapshot);
     }
     if (tip.empty()) tip = std::wstring(L"无线设备电量：") + T(L"No devices with battery info found");
     widget::SetItems(items, tip);
 }
 
-void OnResults(std::vector<DeviceStatus>& results) {
-    // A receiver that is being enumerated locks the HID tree for a moment, so one pass can come back
-    // empty or nearly empty. Acting on that made every tray icon blink out and reappear as soon as a
-    // device was plugged in. When a pass loses several devices at once, distrust it and let the
-    // follow-up pass decide.
-    static size_t prevCount = 0;
-    const bool suspect = prevCount >= 2 && results.size() + 1 < prevCount;
-    prevCount = results.size();
+// The polling thread only collects observations. Presence state (last value, sleep, grace,
+// misses, suspect rounds) lives in g_reconciler and is updated serially here on the UI thread.
+void OnResults(const std::vector<DeviceObservation>& observations) {
+    auto result = g_reconciler.Reconcile(observations, GetTickCount64());
+    g_snapshots.clear();
+    for (const auto& s : result.snapshots) g_snapshots.emplace(s.identity.key, s);
 
-    std::map<std::wstring, bool> seen;
-    for (auto& s : results) {
-        auto& e = g_entries[s.key];
-        if (!e.uid) e.uid = StableId(s.key);
-        e.st = s;
-        e.miss = 0;
-        if (s.percent >= 0) e.lastPct = s.percent;
-        e.lastSeen = GetTickCount64();
-        seen[s.key] = true;
+    for (const auto& snapshot : result.snapshots) {
+        auto& e = g_entries[snapshot.identity.key];
+        if (!e.uid) {
+            e.uid = StableId(snapshot.identity.key);
+            e.key = snapshot.identity.key;
+        }
         ApplyEntry(e);
     }
     for (auto it = g_entries.begin(); it != g_entries.end();) {
-        if (seen.count(it->first)) { ++it; continue; }
+        if (g_snapshots.count(it->first)) { ++it; continue; }
         auto& e = it->second;
-        e.miss++;
-        // Some receivers drop sleeping devices from the link; keep showing the last value for a while.
-        const bool inGrace = e.st.graceSec > 0 && e.st.connected &&
-                             GetTickCount64() - e.lastSeen < (ULONGLONG)e.st.graceSec * 1000;
-        if (inGrace) {
-            e.st.percent = -1;
-            e.st.asleep = true;
-            ApplyEntry(e);
-        }
-        // Two misses in a row, and only on a pass we trust. Arrivals schedule a second pass 2.5 s
-        // later and removals one 3 s later, so a real unplug still clears within a few seconds.
-        const bool gone = !inGrace && !suspect && e.miss >= 2;
-        if (gone) {
-            if (e.added) TrayDelete(e.uid);
-            if (e.icon) DestroyIcon(e.icon);
-            it = g_entries.erase(it);
-        } else {
-            ++it;
-        }
+        if (e.added) TrayDelete(e.uid);
+        if (e.icon) DestroyIcon(e.icon);
+        it = g_entries.erase(it);
     }
     UpdatePlaceholder();
     UpdateWidget();
@@ -667,13 +669,13 @@ void ToggleHidden(const std::wstring& key) {
 // Swaps a shown device with its neighbour (dir -1 = left, +1 = right) and remembers the new order.
 void MoveEntry(const std::wstring& key, int dir) {
     std::vector<TrayEntry*> list = OrderedEntries(true);
-    auto pos = std::find_if(list.begin(), list.end(), [&](const TrayEntry* e) { return e->st.key == key; });
+    auto pos = std::find_if(list.begin(), list.end(), [&](const TrayEntry* e) { return e->key == key; });
     if (pos == list.end()) return;
     ptrdiff_t i = pos - list.begin(), j = i + dir;
     if (j < 0 || j >= (ptrdiff_t)list.size()) return;
     std::swap(list[i], list[j]);
     std::vector<std::wstring> order;
-    for (auto* e : list) order.push_back(e->st.key);
+    for (auto* e : list) order.push_back(e->key);
     for (auto& k : g_order)  // keep the places of devices that are not shown right now
         if (std::find(order.begin(), order.end(), k) == order.end()) order.push_back(k);
     g_order = order;
@@ -692,7 +694,10 @@ void ShowMenu() {
     if (all.empty()) AppendMenuW(m, MF_STRING | MF_GRAYED, 0, T(L"No devices with battery info found"));
     else AppendMenuW(m, MF_STRING | MF_GRAYED, 0, T(L"Point at a device to show, hide or move it"));
     for (TrayEntry* e : all) {
-        const std::wstring& k = e->st.key;
+        const DeviceSnapshot* snapshot = SnapshotFor(e->key);
+        if (!snapshot) continue;
+        const auto& s = snapshot->status;
+        const std::wstring& k = e->key;
         UINT base = ID_DEVICE_FIRST + (UINT)keys.size() * DEV_STRIDE;
         auto pos = std::find(shown.begin(), shown.end(), e);
         bool canLeft = pos != shown.end() && pos != shown.begin();
@@ -703,7 +708,7 @@ void ShowMenu() {
         AppendMenuW(sub, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(sub, MF_STRING | (canLeft ? 0 : MF_GRAYED), base + DEV_LEFT, g_wantWidget ? T(L"Move left") : T(L"Move up"));
         AppendMenuW(sub, MF_STRING | (canRight ? 0 : MF_GRAYED), base + DEV_RIGHT, g_wantWidget ? T(L"Move right") : T(L"Move down"));
-        std::wstring line = e->st.name + L":  " + StatusText(*e) + L"   [" + T(e->st.via) + L"]";
+        std::wstring line = s.name + L":  " + StatusText(*snapshot) + L"   [" + T(s.via) + L"]";
         AppendMenuW(m, MF_POPUP | (IsHidden(k) ? 0 : MF_CHECKED), (UINT_PTR)sub, line.c_str());
         keys.push_back(k);
     }
@@ -841,17 +846,17 @@ void ShowMenu() {
 // of recognising a brand gets used.
 bool g_demo = false;
 
-std::vector<DeviceStatus> DemoDevices() {
+std::vector<DeviceObservation> DemoObservations() {
     auto make = [](const wchar_t* key, const wchar_t* name, DeviceKind kind, int pct, unsigned short vid, bool charging) {
-        DeviceStatus s;
-        s.key = key;
-        s.name = name;
-        s.kind = kind;
-        s.percent = pct;
-        s.vid = vid;
-        s.charging = charging;
-        s.via = L"demo";
-        return s;
+        DeviceObservation o;
+        o.identity.legacyKey = key;
+        o.identity.vid = vid;
+        o.name = name;
+        o.kind = kind;
+        o.percent = pct;
+        o.charging = charging;
+        o.via = L"demo";
+        return o;
     };
     return {
         make(L"razer:demo", L"Razer DeathAdder V3 Pro", DeviceKind::Mouse, 78, 0x1532, false),
@@ -878,7 +883,7 @@ DWORD WINAPI Worker(LPVOID) {
     constexpr DWORD startupPollDelays[] = { 3000, 7000, 15000 };
     size_t startupPoll = 0;
     for (;;) {
-        auto* v = new std::vector<DeviceStatus>(g_demo ? DemoDevices() : PollAllDevices());
+        auto* v = new std::vector<DeviceObservation>(g_demo ? DemoObservations() : PollAllObservations());
         if (!PostMessageW(g_hwnd, WM_RESULTS, 0, (LPARAM)v)) delete v;
         DWORD delay = POLL_INTERVAL_MS;
         if (startupPoll < ARRAYSIZE(startupPollDelays)) delay = startupPollDelays[startupPoll++];
@@ -938,7 +943,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     switch (msg) {
         case WM_RESULTS: {
-            auto* v = reinterpret_cast<std::vector<DeviceStatus>*>(lp);
+            auto* v = reinterpret_cast<std::vector<DeviceObservation>*>(lp);
             OnResults(*v);
             delete v;
             return 0;
@@ -1151,7 +1156,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
         DispatchMessageW(&m);
     }
     // drain results posted after shutdown started
-    while (PeekMessageW(&m, nullptr, WM_RESULTS, WM_RESULTS, PM_REMOVE)) delete reinterpret_cast<std::vector<DeviceStatus>*>(m.lParam);
+    while (PeekMessageW(&m, nullptr, WM_RESULTS, WM_RESULTS, PM_REMOVE))
+        delete reinterpret_cast<std::vector<DeviceObservation>*>(m.lParam);
     if (notify) UnregisterDeviceNotification(notify);
     if (g_worker) CloseHandle(g_worker);
     if (mutex) ReleaseMutex(mutex);
