@@ -209,6 +209,38 @@ int main() {
         assert(opens == 0 && writes.empty() && claimed.observations.empty());
     }
 
+    // Second GLW target: the Mix 87-III shares the 3837:300D receiver protocol but keeps its own key.
+    {
+        auto c = Collection(0x300D);
+        c.product = L"MCHOSE Mix 87-III 2.4G";
+        ctx = Poll({ { Reply(0x04) }, { Reply(0x05, 83) } }, { c });
+        assert(opens == 1 && writes.size() == 2);
+        assert(ctx.observations.size() == 1 && ctx.IsClaimed(0x3837, 0x300D));
+        const auto& o = ctx.observations[0];
+        assert(o.identity.source == DeviceSource::Builtin);
+        assert(o.identity.vid == 0x3837 && o.identity.pid == 0x300D);
+        assert(o.identity.legacyKey == L"mchose-glw:300D" && !o.identity.instance.empty());
+        assert(ctx.IsInstanceClaimed(o.identity.instance));
+        assert(o.name == L"MCHOSE Mix 87-III 2.4G" && o.kind == DeviceKind::Keyboard);
+        assert(o.via == L"2.4 GHz receiver" && o.percent == 83 && !o.charging && o.graceSec == 1800);
+
+        // An empty product string falls back to the model name for this exact target only.
+        c.product.clear();
+        ctx = Poll({ { Reply(0x04) }, { Reply(0x05, 64, true) } }, { c });
+        assert(ctx.observations.size() == 1 && ctx.observations[0].name == L"MCHOSE Mix 87-III");
+        assert(ctx.observations[0].percent == 64 && ctx.observations[0].charging);
+
+        // Both keyboard targets present at once: one row each, with distinct keys and instances.
+        auto c2 = Collection(0x3033);
+        ctx = Poll({ { Reply(0x04) }, { Reply(0x05, 95) }, { Reply(0x04) }, { Reply(0x05, 42) } },
+                   { Collection(0x300D), c2 });
+        assert(ctx.observations.size() == 2);
+        assert(ctx.observations[0].identity.pid == 0x3033 && ctx.observations[1].identity.pid == 0x300D);
+        assert(ctx.observations[0].identity.legacyKey == L"mchose-glw:3033");
+        assert(ctx.observations[1].identity.legacyKey == L"mchose-glw:300D");
+        assert(ctx.IsClaimed(0x3837, 0x300D) && ctx.IsClaimed(0x3837, 0x3033));
+    }
+
     // Open failure (another program holds the collection): no device, no crash.
     openOk = false;
     ctx = Poll(ok_script());

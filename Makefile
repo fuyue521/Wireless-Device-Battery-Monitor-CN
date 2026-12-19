@@ -93,6 +93,22 @@ test:
 	./build/reconcile_test.exe
 	$(CXX) $(CXXFLAGS) tests/poll_context_test.cpp -o build/poll_context_test.exe
 	./build/poll_context_test.exe
+	$(CXX) $(CXXFLAGS) tests/akko_driver_test.cpp src/drivers/akko.cpp -o build/akko_driver_test.exe
+	./build/akko_driver_test.exe
+	$(CXX) $(CXXFLAGS) tests/ajazz_ak992_driver_test.cpp src/drivers/ajazz_ak992.cpp -o build/ajazz_ak992_driver_test.exe
+	./build/ajazz_ak992_driver_test.exe
+	$(CXX) $(CXXFLAGS) tests/ajazz_aula_receivers_driver_test.cpp src/drivers/ajazz_aula_receivers.cpp -o build/ajazz_aula_receivers_driver_test.exe
+	./build/ajazz_aula_receivers_driver_test.exe
+	$(CXX) $(CXXFLAGS) tests/aula_driver_test.cpp src/drivers/aula_headset.cpp src/drivers/aula_mouse.cpp -o build/aula_driver_test.exe
+	./build/aula_driver_test.exe
+	$(CXX) $(CXXFLAGS) tests/mchose_a5_driver_test.cpp src/drivers/mchose_a5.cpp -o build/mchose_a5_driver_test.exe
+	./build/mchose_a5_driver_test.exe
+	$(CXX) $(CXXFLAGS) tests/mchose_v9pro_driver_test.cpp src/drivers/mchose_v9pro.cpp -o build/mchose_v9pro_driver_test.exe
+	./build/mchose_v9pro_driver_test.exe
+	$(CXX) $(CXXFLAGS) tests/mchose_v9turbo_driver_test.cpp src/drivers/mchose_v9turbo.cpp -o build/mchose_v9turbo_driver_test.exe
+	./build/mchose_v9turbo_driver_test.exe
+	$(CXX) $(CXXFLAGS) tests/xiberia_driver_test.cpp src/drivers/xiberia.cpp -o build/xiberia_driver_test.exe
+	./build/xiberia_driver_test.exe
 	@# tests/ is the source of truth: the runs above start from an empty build/*_test.exe, so any test
 	@# file without a line in this recipe is caught here instead of silently never running. linux_hid
 	@# is skipped because it needs the Linux shim in src/linux, which this toolchain does not build.

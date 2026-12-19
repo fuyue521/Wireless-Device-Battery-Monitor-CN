@@ -447,6 +447,69 @@ int main() {
                "single-instance old settings key still matches");
     }
 
+    // New headset drivers report "fully charged" separately from charging; the snapshot keeps it.
+    {
+        auto full = Structured(DeviceSource::Builtin, 0x3837, 0x600A, L"", L"", L"MCHOSE V9 Turbo+", 100);
+        full.kind = DeviceKind::Headset;
+        full.full = true;
+        auto result = ReconcileOnce({ full }, 1000);
+        Expect(result.snapshots.size() == 1 && result.snapshots[0].status.full,
+               "fully charged state survives reconciliation");
+        Expect(result.snapshots.size() == 1 && !result.snapshots[0].status.charging,
+               "a full battery is not also reported as charging");
+    }
+
+    // Newly ported drivers keep their model keys as stable persisted identities and settings aliases.
+    {
+        struct KeyCase {
+            const wchar_t* key;
+            unsigned short vid;
+            unsigned short pid;
+        };
+        const KeyCase cases[] = {
+            { L"akko:38ee:000c", 0x38EE, 0x000C },
+            { L"akko:38ee:000f", 0x38EE, 0x000F },
+            { L"ajazz-ak992:320F:50C3", 0x320F, 0x50C3 },
+            { L"aj200p:ED0A", 0x363C, 0xED0A },
+            { L"aula-hub:fefc", 0x0C45, 0xFEFC },
+            { L"aula-f99max:05AC:024F", 0x05AC, 0x024F },
+            { L"vgn:1A22", 0x391D, 0x1A22 },
+            { L"aula:a7pro", 0x38A6, 0x0001 },
+            { L"aula_mouse:320F:22A0", 0x320F, 0x22A0 },
+            { L"mchose-a5:F013", 0x2023, 0xF013 },
+            { L"mchose:v9pro1", 0x291D, 0x385D },
+            { L"mchose:600A", 0x3837, 0x600A },
+            { L"xiberia:k03s:c001", 0x36F9, 0xC001 },
+        };
+        for (const KeyCase& c : cases) {
+            auto o = Legacy(c.key, L"Device", 50);
+            o.identity.source = DeviceSource::Builtin;
+            o.identity.vid = c.vid;
+            o.identity.pid = c.pid;
+            auto one = ReconcileOnce({ o }, 1000);
+            Expect(one.snapshots.size() == 1 && one.snapshots[0].identity.key == c.key,
+                   "new driver model key stays the serialized identity");
+            Expect(one.snapshots.size() == 1 && IdentityMatchesKey(one.snapshots[0].identity, c.key),
+                   "new driver model key matches persisted settings");
+            auto two = ReconcileOnce({ o }, 2000);
+            Expect(two.snapshots.size() == 1 && one.snapshots.size() == 1 &&
+                       two.snapshots[0].identity.key == one.snapshots[0].identity.key,
+                   "new driver identity is stable across polls");
+        }
+        auto instance = Legacy(L"mchose-glw:300D", L"MCHOSE Mix 87-III", 83);
+        instance.identity.source = DeviceSource::Builtin;
+        instance.identity.vid = 0x3837;
+        instance.identity.pid = 0x300D;
+        instance.identity.instance = L"receiver-a";
+        auto withInstance = ReconcileOnce({ instance }, 1000);
+        Expect(withInstance.snapshots.size() == 1 &&
+                   withInstance.snapshots[0].identity.key == L"mchose-glw:300D:receiver-a",
+               "instance-specific MCHOSE keyboard keeps its persistent suffix");
+        Expect(withInstance.snapshots.size() == 1 &&
+                   IdentityMatchesKey(withInstance.snapshots[0].identity, L"mchose-glw:300D"),
+               "the model-level MCHOSE keyboard key still matches the instance setting");
+    }
+
     if (failures) {
         printf("reconcile_test: %d failure(s)\n", failures);
         return 1;

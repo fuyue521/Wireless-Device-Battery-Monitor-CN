@@ -1,7 +1,8 @@
-// MCHOSE keyboards on the 2.4 GHz receiver with PID 3837:3033 (product string "MCHOSE K99 V3
-// 2.4G"). The receiver serves the whole MCHOSE keyboard family - G75 V2, G87 V2, K87S and K99 V3
-// all sit on this PID (M HUB's cardList.json) - while the mice on vendor id 3837 use other
-// protocols, so the product string is checked before probing.
+// MCHOSE keyboards on the 2.4 GHz receivers 3837:3033 and 3837:300D (Mix 87-III). The 3033 receiver
+// serves the whole MCHOSE keyboard family - G75 V2, G87 V2, K87S and K99 V3 all sit on this PID
+// (M HUB's cardList.json) - while the mice on vendor id 3837 use other protocols, so the product
+// string is checked before probing for 3033. The Mix 87-III exposes the same id-less 64-byte GLW
+// collection on 300D and is asked with the same read-only frames.
 //
 // The receiver exposes nine collections; only the keyboard collection 0001:0000 (65-byte input and
 // output reports) answers. FF31:0074 looks like the natural vendor channel but stays silent on
@@ -26,7 +27,15 @@
 namespace {
 
 constexpr USHORT kVid = 0x3837;
-constexpr USHORT kPid = 0x3033;
+struct Target {
+    USHORT pid;
+    const wchar_t* fallbackName;
+    bool requireBrand;
+};
+constexpr Target kTargets[] = {
+    { 0x3033, L"MCHOSE keyboard", true },
+    { 0x300D, L"MCHOSE Mix 87-III", false },
+};
 constexpr USHORT kPage = 0x0001;
 constexpr USHORT kUsage = 0x0000;
 constexpr size_t kReportLen = 65;  // report ID plus 64 payload bytes
@@ -102,45 +111,48 @@ bool Exchange(HidDev& d, BYTE cmd, ULONGLONG deadline, std::vector<BYTE>& data) 
 }  // namespace
 
 void PollMchoseGlw(PollContext& ctx) {
-    if (ctx.IsClaimed(kVid, kPid)) return;
-    bool any = false;
-    for (const HidColl* c : ctx.Find(kVid, kPid, [](const HidColl& c) {
-             return c.page() == kPage && c.usage() == kUsage && c.inLen() >= kReportLen && c.outLen() >= kReportLen;
-         })) {
-        // One 0001:0000 collection per receiver: every matching collection is its own instance.
-        std::wstring instance = Hex4(kVid) + L":" + Hex4(kPid) + L":" + c->path;
-        if (ctx.IsInstanceClaimed(instance)) continue;
-        std::wstring product = HidProduct(*c);
-        if (product.find(L"MCHOSE") == std::wstring::npos) continue;
+    for (const Target& target : kTargets) {
+        if (ctx.IsClaimed(kVid, target.pid)) continue;
+        bool any = false;
+        for (const HidColl* c : ctx.Find(kVid, target.pid, [](const HidColl& c) {
+                 return c.page() == kPage && c.usage() == kUsage && c.inLen() >= kReportLen &&
+                        c.outLen() >= kReportLen;
+             })) {
+            // One 0001:0000 collection per receiver: every matching collection is its own instance.
+            std::wstring instance = Hex4(kVid) + L":" + Hex4(target.pid) + L":" + c->path;
+            if (ctx.IsInstanceClaimed(instance)) continue;
+            std::wstring product = HidProduct(*c);
+            if (target.requireBrand && product.find(L"MCHOSE") == std::wstring::npos) continue;
 
-        HidDev d;
-        if (!d.Open(*c)) continue;
-        d.Flush();
-        const ULONGLONG deadline = GetTickCount64() + kDeadlineMs;
-        std::vector<BYTE> base, profile;
-        if (!Exchange(d, kCmdBase, deadline, base)) continue;  // answers only the GLW keyboards
-        if (!Exchange(d, kCmdProfile, deadline, profile)) continue;
-        if (profile.size() <= kLevelIndex) continue;
-        const BYTE v = profile[kLevelIndex];
-        const int level = v & 0x7F;
-        if (level == 0) continue;  // an unpopulated block reads 0; a real keyboard reads 1..100
+            HidDev d;
+            if (!d.Open(*c)) continue;
+            d.Flush();
+            const ULONGLONG deadline = GetTickCount64() + kDeadlineMs;
+            std::vector<BYTE> base, profile;
+            if (!Exchange(d, kCmdBase, deadline, base)) continue;  // answers only the GLW keyboards
+            if (!Exchange(d, kCmdProfile, deadline, profile)) continue;
+            if (profile.size() <= kLevelIndex) continue;
+            const BYTE v = profile[kLevelIndex];
+            const int level = v & 0x7F;
+            if (level == 0) continue;  // an unpopulated block reads 0; a real keyboard reads 1..100
 
-        DeviceObservation o;
-        o.identity.source = DeviceSource::Builtin;
-        o.identity.vid = kVid;
-        o.identity.pid = kPid;
-        o.identity.instance = instance;
-        o.identity.legacyKey = L"mchose-glw:" + Hex4(kPid);
-        o.name = product;
-        o.kind = DeviceKind::Keyboard;
-        o.via = L"2.4 GHz receiver";
-        o.percent = Clamp100(level);
-        o.charging = (v & 0x80) != 0;
-        // A sleeping keyboard stops answering entirely: keep the last reading for a while instead
-        // of dropping it from the list on the first missed poll.
-        o.graceSec = 1800;
-        ctx.Add(o, instance);
-        any = true;
+            DeviceObservation o;
+            o.identity.source = DeviceSource::Builtin;
+            o.identity.vid = kVid;
+            o.identity.pid = target.pid;
+            o.identity.instance = instance;
+            o.identity.legacyKey = L"mchose-glw:" + Hex4(target.pid);
+            o.name = product.empty() ? std::wstring(target.fallbackName) : product;
+            o.kind = DeviceKind::Keyboard;
+            o.via = L"2.4 GHz receiver";
+            o.percent = Clamp100(level);
+            o.charging = (v & 0x80) != 0;
+            // A sleeping keyboard stops answering entirely: keep the last reading for a while instead
+            // of dropping it from the list on the first missed poll.
+            o.graceSec = 1800;
+            ctx.Add(o, instance);
+            any = true;
+        }
+        if (any) ctx.Claim(kVid, target.pid);
     }
-    if (any) ctx.Claim(kVid, kPid);
 }

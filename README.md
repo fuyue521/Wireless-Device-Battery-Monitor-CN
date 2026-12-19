@@ -101,10 +101,10 @@ GPLv3 的授权是永久且不可撤销的，上游更新或下线都不影响�
 | 雷蛇 | 鼠标、键盘、耳机（含 Barracuda） |
 | 赛睿 / 海盗船 / HyperX / Astro / NZXT / 美商海盗船 | 鼠标、耳机、底座 |
 | 游戏手柄 | Xbox、PlayStation DualSense/DualShock、Switch Pro、Steam Controller、八位堂、飞智（Vader 4 Pro 需切 DInput 模式）、北通、盖世小鸡 |
-| 真无线耳机 | Galaxy Buds、AirPods、Jabra、JBL、漫步者（部分）、水月雨 |
+| 真无线耳机 | Galaxy Buds、AirPods、Jabra、JBL、漫步者（部分）、水月雨；MCHOSE V9 Pro / V9 Turbo 系列、AULA A7Pro、XIBERIA K03S |
 | 蓝牙设备 | 任何 Windows 能报电量的蓝牙外设 |
 | 手机 | 通过 Phone Link 连接的手机电量 |
-| 国产键鼠 | ATK/VXE、玄派 PD87M（`320F:5088` 2.4G 接收器，支持电量及充电状态）、MCHOSE（含 K99 V3 等 `3837:3033` 接收器键盘）、Rapoo、Kysona、Pulsar、G-Wolves、Endgame、VAXEE、WLmouse、Finalmouse、AULA、SONiX、Redragon/Areson、Delux/Ajazz、Attack Shark、达尔优、雷柏、PMOKEY WAVE 75（WOBKEY）等 |
+| 国产键鼠 | ATK/VXE、玄派 PD87M（`320F:5088` 2.4G 接收器，支持电量及充电状态）、MCHOSE（含 K99 V3 `3837:3033`、Mix 87-III `3837:300D` 键盘与 A5 Pro/Pro Max）、Rapoo、Kysona、Pulsar、G-Wolves、Endgame、VAXEE、WLmouse、Finalmouse、AULA（含 F99 MAX、X9 Ultra 鼠标）、SONiX（含 FEFC `0C45:FEFC`）、Redragon/Areson、Delux/Ajazz（含 AK992、AJ200/AJ200P）、Attack Shark、达尔优、雷柏、PMOKEY WAVE 75（WOBKEY）、Akko V9 Dash Pro / Dash V9 Ultra、VGN Dragonfly Turbo 等 |
 
 完整型号清单见源码 `src/drivers/` 下各驱动的注释（每个文件头部都标注了协议出处）。
 
@@ -163,7 +163,7 @@ build.bat
 
 ```bash
 make          # 编译
-make test     # 编译并运行 31 个单元测试（协议字节解析、任务栏定位等）
+	make test     # 编译并运行 39 个单元测试（协议字节解析、任务栏定位等）
 make clean
 ```
 
@@ -188,7 +188,7 @@ GitHub Actions 承担全部构建与打包，本地只需要工具链用来验�
 
 | 工作流 | 触发 | 做什么 |
 | --- | --- | --- |
-| `ci.yml` | push 到 main、PR、手动 | 秒级静态检查 + Windows 上编译、跑 31 个单元测试、`--list` 冒烟 |
+| `ci.yml` | push 到 main、PR、手动 | 秒级静态检查 + Windows 上编译、跑 39 个单元测试、`--list` 冒烟 |
 | `release.yml` | 推送 `v*` 标签、手动试跑 | 校验 tag、版本号与发布说明 → 编译 → 测试 → NSIS 安装包 + 便携 zip + 对应源码 → `SHA256SUMS.txt` → 发布 Release |
 | `pr-safety.yml` | 外部 PR | 扫描网络访问、启动程序、写文件等危险改动，结果只作提示，不阻断合并 |
 
@@ -221,7 +221,7 @@ Wireless-Device-Battery-Monitor-CN/
 │  └─ drivers/          70+ 个厂商驱动（只读电量协议）
 ├─ lang/                13 种语言词条（zh-CN.txt 为中文）
 ├─ res/                 图标、清单、版本资源
-├─ tests/               31 个单元测试
+├─ tests/               39 个单元测试
 ├─ installer/           NSIS 安装脚本 + 构建脚本 + 第三方声明
 ├─ docs/                截图与协议笔记
 ├─ linux/              实验性 Linux 版（GTK4 托盘）

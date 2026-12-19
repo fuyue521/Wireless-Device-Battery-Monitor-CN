@@ -50,6 +50,8 @@ PollContext StartPoll() {
 void PollEveryDriver(PollContext& ctx) {
     PollGlorious(ctx);
     PollAula(ctx);       // before Kysona, which shares the 3554 vendor id and would probe it first
+    PollAulaMouse(ctx);  // AULA X9 Ultra on the shared 320F:22A0 receiver
+    PollAulaHeadset(ctx);  // AULA A7Pro on 38A6:0001
     PollPmoWave75(ctx);  // 36B0:3002 PMOKEY WAVE 75 receiver, exact ids only
     PollDareu(ctx);
     PollDareu0037(ctx);  // 260D:0037 TG-protocol receiver (separate product from EM901X)
@@ -61,6 +63,7 @@ void PollEveryDriver(PollContext& ctx) {
     PollKysona(ctx);
     PollKeychron(ctx);
     PollCherry(ctx);
+    PollXiberia(ctx);    // XIBERIA K03S Wireless 7.1 (36F9:C001)
     PollArbiter(ctx);    // before Lamzu, which shares the 373E vendor id
     PollLamzu(ctx);
     PollEndgame(ctx);
@@ -71,9 +74,15 @@ void PollEveryDriver(PollContext& ctx) {
     PollNinjutso(ctx);
     PollSprime(ctx);
     PollVgnV98Pro(ctx);
+    PollAkko(ctx);       // Akko V9 Dash Pro / Dash V9 Ultra receivers (before Rongyuan)
     PollRongyuan(ctx);
+    PollVgnTurbo(ctx);   // VGN Dragonfly Turbo (391D kc2), before PollSonix / VGN ids
+    PollAulaF99Max(ctx);  // before SONiX: the F99 MAX shares 05AC:024F but answers a different query
     PollSonix(ctx);
+    PollSonixFefc(ctx);  // SONiX FEFC 0C45:FEFC keyboard receiver
+    PollAjazzAj200p(ctx);  // AJAZZ AJ200 / AJ200P 2.4 GHz receivers (VID 363C)
     PollSemico(ctx);
+    PollAjazzAk992(ctx);  // AJAZZ AK992 on the Telink 2.4 GHz receiver
     PollSonyInzone(ctx);
     PollFractal(ctx);
     PollJabra(ctx);
@@ -83,6 +92,7 @@ void PollEveryDriver(PollContext& ctx) {
     PollRoyalKludge(ctx);
     PollMchoseGlw(ctx);  // 3837:3033 keyboards (GLW); before PollMchose, same vendor id
     PollMchose(ctx);
+    PollMchoseA5(ctx);   // MCHOSE first-generation A5 mice (VID 2023)
     PollRapoo(ctx);
     PollAreson(ctx);
     PollMchoseG3(ctx);
@@ -91,6 +101,8 @@ void PollEveryDriver(PollContext& ctx) {
     PollNiceboy(ctx);    // exact 248A:FA02 match, also before the Ajazz / Delux pollers
     PollMchoseModern(ctx);
     PollMchoseHeadset(ctx);
+    PollMchoseV9Pro(ctx);  // MCHOSE first-generation V9 Pro headset dongle (291D:385D)
+    PollMchoseV9Turbo(ctx);  // MCHOSE V9 Turbo family headset dongles (3837)
     PollMiscMice(ctx);
     PollFantech(ctx);
     PollRazerHeadsets(ctx);  // before the generic Razer driver, which shares the vendor id

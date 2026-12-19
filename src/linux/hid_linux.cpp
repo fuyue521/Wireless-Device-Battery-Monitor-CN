@@ -267,6 +267,15 @@ int HidDev::SetOutputAndRead(const std::vector<BYTE>& data, std::vector<BYTE>& b
     return Read(buf, timeoutMs);
 }
 
+int HidDev::WriteAndRead(const std::vector<BYTE>& data, std::vector<BYTE>& buf, int timeoutMs,
+                         bool* writeSucceeded) {
+    if (writeSucceeded) *writeSucceeded = false;
+    if (!ok() || !c_.inLen() || !c_.outLen() || data.empty() || timeoutMs <= 0) return -1;
+    if (!Write(data, timeoutMs)) return -1;
+    if (writeSucceeded) *writeSucceeded = true;
+    return Read(buf, timeoutMs);
+}
+
 void HidDev::Flush() {
     if (!ok()) return;
     struct pollfd pfd{ fd_, POLLIN, 0 };

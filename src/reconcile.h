@@ -20,6 +20,7 @@ struct DeviceObservation {
     std::wstring detail;
     std::wstring levelText;
     bool charging = false;
+    bool full = false;
     bool asleep = false;
     bool connected = true;
     int millivolts = 0;

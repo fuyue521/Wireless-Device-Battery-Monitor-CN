@@ -166,6 +166,7 @@ DeviceSnapshot SnapshotFromObservation(const DeviceObservation& o, const DeviceI
     snapshot.status.detail = o.detail;
     snapshot.status.levelText = o.levelText;
     snapshot.status.charging = o.charging;
+    snapshot.status.full = o.full;
     snapshot.status.asleep = o.asleep;
     snapshot.status.connected = o.connected;
     snapshot.status.millivolts = o.millivolts;
@@ -178,7 +179,8 @@ DeviceSnapshot SnapshotFromObservation(const DeviceObservation& o, const DeviceI
 
 bool SameStatus(const DeviceStatus& a, const DeviceStatus& b) {
     return a.key == b.key && a.name == b.name && a.via == b.via && a.kind == b.kind && a.percent == b.percent &&
-           a.detail == b.detail && a.levelText == b.levelText && a.charging == b.charging && a.asleep == b.asleep &&
+           a.detail == b.detail && a.levelText == b.levelText && a.charging == b.charging && a.full == b.full &&
+           a.asleep == b.asleep &&
            a.connected == b.connected && a.millivolts == b.millivolts && a.graceSec == b.graceSec && a.vid == b.vid;
 }
 
@@ -292,6 +294,7 @@ Reconciler::Result Reconciler::Reconcile(const std::vector<DeviceObservation>& o
         o.kind = session.snapshot.status.kind;
         o.percent = session.snapshot.status.percent;
         o.charging = session.snapshot.status.charging;
+        o.full = session.snapshot.status.full;
         o.asleep = session.snapshot.status.asleep;
         o.connected = session.snapshot.status.connected;
         o.millivolts = session.snapshot.status.millivolts;

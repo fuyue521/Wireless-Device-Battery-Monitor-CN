@@ -64,7 +64,12 @@ bool GWolvesIsCable(USHORT pid);
 
 // Vendor drivers (run in this order).
 void PollGlorious(PollContext& ctx);  // also Hitscan
+void PollAkko(PollContext& ctx);      // Akko V9 Dash Pro / Dash V9 Ultra 2.4 GHz receivers
+void PollAjazzAk992(PollContext& ctx);  // AJAZZ AK992 on the Telink 2.4 GHz receiver
+void PollAjazzAj200p(PollContext& ctx);  // AJAZZ AJ200 / AJ200P 2.4 GHz receivers (VID 363C)
 void PollAula(PollContext& ctx);      // AULA F75 / F87 Pro / F99 / HERO 68 Air keyboards (before Kysona)
+void PollAulaHeadset(PollContext& ctx);  // AULA A7Pro 2.4 GHz headset
+void PollAulaMouse(PollContext& ctx);    // AULA X9 Ultra mouse on the shared 320F:22A0 receiver
 void PollPmoWave75(PollContext& ctx);  // PMOKEY WAVE 75 (WOBKEY) on the 36B0:3002 2.4 GHz receiver
 void PollDareu(PollContext& ctx);     // DAREU EM901X receiver / cable (split feature/input collections)
 void PollDareu0037(PollContext& ctx); // DAREU 260D:0037 2.4 GHz receiver, newer TG protocol (dr.dareu.com)
@@ -92,6 +97,9 @@ void PollVgnV98Pro(PollContext& ctx); // VGN V98Pro V4 keyboard (391D:2A03/2A04 
 void PollRongyuan(PollContext& ctx);  // Rongyuan receivers (Attack Shark, Ajazz keyboards, ...)
 void PollSonyInzone(PollContext& ctx);  // Sony INZONE H9 II / H5 / Buds
 void PollSonix(PollContext& ctx);     // SONiX keyboards on their 2.4 GHz dongle (AJAZZ AK820 MAX, AK980 V2, AULA F108 Pro)
+void PollSonixFefc(PollContext& ctx);  // SONiX FEFC 0C45:FEFC keyboard receiver
+void PollAulaF99Max(PollContext& ctx);  // AULA F99 MAX on the shared 05AC:024F dongle
+void PollVgnTurbo(PollContext& ctx);   // VGN Dragonfly Turbo mice (391D receivers)
 void PollSemico(PollContext& ctx);    // Semico 1A2C keyboards (Attack Shark X98, AJAZZ AK820 Max Plus) on 8FFF / A034 / A036
 void PollFractal(PollContext& ctx);   // Fractal Design Scape headset (dongle or cable)
 void PollJabra(PollContext& ctx);     // Jabra headsets behind a Link 380 / 390 dongle
@@ -100,9 +108,13 @@ void PollRog(PollContext& ctx);       // ASUS ROG keyboards, mice and the Pelta 
 void PollZowie(PollContext& ctx);     // BenQ ZOWIE EC-CW / DW / U2 mice
 void PollRoyalKludge(PollContext& ctx);  // Royal Kludge MG6 Pro (VID 2E3C, QiWang protocol)
 void PollMchoseG3(PollContext& ctx);  // MCHOSE G3 V2 wireless mouse (VID 3837)
+void PollMchoseA5(PollContext& ctx);  // MCHOSE first-generation A5 mice (VID 2023)
 void PollMsi(PollContext& ctx);       // MSI wireless mice: VERSA 300 ELITE, CLUTCH GM31 / GM41
 void PollMchoseModern(PollContext& ctx);  // MCHOSE K7 V2 Ultra+ and other new-family mice (VID 3837 receiver)
 void PollMchoseHeadset(PollContext& ctx);  // MCHOSE V9 Pro 2 headset (3837:6011, M HUB "MC" protocol)
+void PollMchoseV9Pro(PollContext& ctx);  // MCHOSE first-generation V9 Pro headset dongle (291D:385D)
+void PollMchoseV9Turbo(PollContext& ctx);  // MCHOSE V9 Turbo family headset dongles (3837)
+void PollXiberia(PollContext& ctx);  // XIBERIA K03S Wireless 7.1 receiver (36F9:C001)
 void PollRapoo(PollContext& ctx);     // Rapoo VT gaming mice incl. VT1 Pro Max (passive battery reports)
 void PollAreson(PollContext& ctx);    // Areson 25A7 receivers (Redragon M913 / M915)
 void PollMchose(PollContext& ctx);    // MCHOSE mice (L7 / M7 / A7 / K7 families, VID 5253)

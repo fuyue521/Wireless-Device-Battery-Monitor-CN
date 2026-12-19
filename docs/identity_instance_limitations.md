@@ -37,6 +37,15 @@ They are recorded here as the exceptions required by the identity migration.
 | Q–Z | `vgn_v98pro.cpp` | Cable and 2.4 GHz dongle links merge; no per-device id. |
 | Q–Z | `wlmouse.cpp` | A receiver can expose several usage variants; driver takes the first answer; no per-device id. |
 | Q–Z | `zowie.cpp` | DW/U2 split command and reply over two collections; no per-device id. |
+| upstream batch 1 | `akko.cpp` | Dongle reply has no per-unit id; identical Akko receivers share one model key. |
+| upstream batch 1 | `ajazz_ak992.cpp` | EVision reply has no per-device id; only the receiver VID/PID identifies the keyboard. |
+| upstream batch 1 | `ajazz_aula_receivers.cpp` | AJ200/AJ200P, SONiX FEFC, AULA F99 MAX and VGN Turbo replies carry no per-unit id; model keys stay single-instance. |
+| upstream batch 1 | `aula_headset.cpp` | AULA A7Pro receiver reply has no per-device id. |
+| upstream batch 1 | `aula_mouse.cpp` | AULA 8K receiver caches one mouse level and has no per-device id. |
+| upstream batch 1 | `mchose_a5.cpp` | First-generation A5 receiver IDs are shared by Pro/Pro Max and expose no per-unit id. |
+| upstream batch 1 | `mchose_v9pro.cpp` | 291D:385D BLK dongle reply has no per-unit id; one headset per model key. |
+| upstream batch 1 | `mchose_v9turbo.cpp` | V9 Turbo family PIDs identify the model only; reply carries no per-unit id. |
+| upstream batch 1 | `xiberia.cpp` | K03S reply has no per-unit id; product string and receiver PID select the model. |
 | fallback | `headsetcontrol.cpp` | JSON result identifies a model by VID/PID only, not a physical unit. |
 | fallback | `generic.cpp` HID | Standard HID battery usage exposes no model-level instance id; the old model key is kept. |
 | fallback | `xinput.cpp` | XInput slots are distinct; a model with the same PID in another backend can only be distinguished by slot. |
