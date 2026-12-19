@@ -3,8 +3,9 @@
 ## Why the original program missed the mouse
 
 `PollAllObservations()` enumerates Windows HID top-level collections once per refresh. Each vendor
-driver recognises a protocol, adds a `DeviceStatus`, and claims its VID/PID so the generic drivers
-do not add it again. The UI already handles percentage, charging, and the last reading while asleep.
+driver recognises a protocol and emits a `DeviceObservation`; it may claim its VID/PID to keep later
+drivers from probing the same product. The reconciler owns identity, dedupe, and the last reading
+while asleep.
 
 There was no Rapoo driver. The VT3 Max Gen 2 sends its battery in a vendor-defined input report,
 not the standard HID Battery Strength usage or a Windows Bluetooth battery property. The existing
