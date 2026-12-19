@@ -50,8 +50,8 @@ int main() {
     s.key = L"legacy:1";
     s.name = L"Legacy";
     ctx.Add(s, a.vid, a.pid);
-    Expect(ctx.out.size() == 1 && ctx.out[0].vid == a.vid && ctx.IsClaimed(a.vid, a.pid),
-           "legacy output API keeps setting vid and claiming the model");
+    Expect(ctx.out.size() == 1 && ctx.out[0].vid == a.vid && ctx.out[0].pid == a.pid && ctx.IsClaimed(a.vid, a.pid),
+           "legacy output API keeps setting vid/pid and claiming the model");
     Expect(ctx.observations.size() == 1, "legacy output does not smuggle entries into the new observation list");
 
     if (failures) {

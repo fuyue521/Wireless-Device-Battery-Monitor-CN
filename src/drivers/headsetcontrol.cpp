@@ -270,6 +270,23 @@ void PollHeadsetControl(PollContext& ctx) {
     AcquireSRWLockShared(&g_lock);
     std::vector<HscDevice> devices = g_devices;
     ReleaseSRWLockShared(&g_lock);
-    for (const HscDevice& h : devices)
-        if (!ctx.IsClaimed(h.vid, h.pid)) ctx.Add(h.status, h.vid, h.pid);
+    for (const HscDevice& h : devices) {
+        DeviceObservation o;
+        o.identity.source = DeviceSource::HeadsetControl;
+        o.identity.vid = h.vid;
+        o.identity.pid = h.pid;
+        o.identity.legacyKey = h.status.key;
+        o.name = h.status.name;
+        o.via = h.status.via;
+        o.kind = h.status.kind;
+        o.percent = h.status.percent;
+        o.detail = h.status.detail;
+        o.levelText = h.status.levelText;
+        o.charging = h.status.charging;
+        o.asleep = h.status.asleep;
+        o.connected = h.status.connected;
+        o.millivolts = h.status.millivolts;
+        o.graceSec = h.status.graceSec;
+        ctx.Add(o);
+    }
 }

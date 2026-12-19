@@ -4,6 +4,7 @@ DeviceObservation ObservationFromLegacy(const DeviceStatus& status) {
     DeviceObservation o;
     o.identity.source = DeviceSource::Unknown;
     o.identity.vid = status.vid;
+    o.identity.pid = status.pid;
     o.identity.legacyKey = status.key;
     o.name = status.name;
     o.via = status.via;
