@@ -32,6 +32,16 @@ PollContext Context(USHORT pid = 0x225D) {
 }
 }  // namespace
 
+void ExpectStructured(const PollContext& ctx, USHORT pid, const wchar_t* legacyKey) {
+    assert(ctx.out.empty());  // migrated driver must not write legacy status rows
+    assert(ctx.observations.size() == 1);
+    const auto& o = ctx.observations[0];
+    assert(o.identity.source == DeviceSource::Builtin);
+    assert(o.identity.vid == 0x1038 && o.identity.pid == pid);
+    assert(o.identity.legacyKey == legacyKey);
+    assert(o.identity.container.empty() && o.identity.instance.empty());
+}
+
 bool HidDev::Open(const HidColl& c) {
     c_ = c;
     ++opens;
@@ -63,24 +73,28 @@ int MapTo100(int v, int lo, int hi) { return Clamp100((v - lo) * 100 / (hi - lo)
 int main() {
     auto ctx = Context();
     PollSteelSeries(ctx);
-    assert(ctx.out.size() == 1 && ctx.IsClaimed(0x1038, 0x225D));
-    const auto& s = ctx.out[0];
-    assert(s.name == L"SteelSeries Arctis Nova Pro Wireless" && s.key == L"steelseries:225D");
+    ExpectStructured(ctx, 0x225D, L"steelseries:225D");
+    assert(ctx.IsClaimed(0x1038, 0x225D));
+    const auto& s = ctx.observations[0];
+    assert(s.name == L"SteelSeries Arctis Nova Pro Wireless" && s.identity.legacyKey == L"steelseries:225D");
     assert(s.kind == DeviceKind::Headset && s.via == L"2.4 GHz receiver");
-    assert(s.percent == 50 && s.connected && !s.charging);
+    assert(s.percent == 50 && s.connected && !s.charging && s.graceSec == 0);
     assert(opens == 1 && writes == 1 && reads == 1);
     ctx = Context(0x12E0);
     PollSteelSeries(ctx);
-    assert(ctx.out.size() == 1 && ctx.out[0].key == L"steelseries:12E0" && ctx.out[0].percent == 50);
+    ExpectStructured(ctx, 0x12E0, L"steelseries:12E0");
+    assert(ctx.observations[0].percent == 50);
 
     ctx = Context();
     ctx.colls.push_back(ctx.colls[0]);
     ctx.colls[1].caps.UsagePage = 0xFF00;
     ctx.colls[1].caps.FeatureReportByteLength = 64;
     PollSteelSeries(ctx);
-    assert(ctx.out.size() == 1 && opens == 1 && writes == 1 && reads == 1);
+    ExpectStructured(ctx, 0x225D, L"steelseries:225D");
+    assert(opens == 1 && writes == 1 && reads == 1);
     PollSteelSeries(ctx);
     assert(opens == 1 && writes == 1);  // already claimed
+    assert(ctx.observations.size() == 1);
 
     ctx = Context();
     auto other = ctx.colls[0];
@@ -88,7 +102,8 @@ int main() {
     other.caps.FeatureReportByteLength = 64;
     ctx.colls.insert(ctx.colls.begin(), other);
     PollSteelSeries(ctx);
-    assert(ctx.out.size() == 1 && ctx.out[0].percent == 50);
+    ExpectStructured(ctx, 0x225D, L"steelseries:225D");
+    assert(ctx.observations[0].percent == 50);
     assert(opens == 2 && writes == 2 && reads == 1);  // skip FF00 when it is enumerated first
 
     for (BYTE level : { BYTE(0), BYTE(8) }) {
@@ -96,30 +111,32 @@ int main() {
         reply[6] = level;
         reply[15] = 0x02;
         PollSteelSeries(ctx);
-        assert(ctx.out.size() == 1 && ctx.out[0].percent == (level == 0 ? 0 : 100));
-        assert(ctx.out[0].connected && ctx.out[0].charging);
+        ExpectStructured(ctx, 0x225D, L"steelseries:225D");
+        assert(ctx.observations[0].percent == (level == 0 ? 0 : 100));
+        assert(ctx.observations[0].connected && ctx.observations[0].charging);
     }
 
     ctx = Context();
     reply[15] = 0x01;
     PollSteelSeries(ctx);
-    assert(ctx.out.size() == 1 && !ctx.out[0].connected && !ctx.out[0].charging && ctx.out[0].percent == -1);
+    ExpectStructured(ctx, 0x225D, L"steelseries:225D");
+    assert(!ctx.observations[0].connected && !ctx.observations[0].charging && ctx.observations[0].percent == -1);
 
     for (size_t length : { size_t(0), size_t(15) }) {
         ctx = Context();
         reply.resize(length);
         PollSteelSeries(ctx);
-        assert(ctx.out.empty() && ctx.claimed.empty() && reads == 1);
+        assert(ctx.observations.empty() && ctx.out.empty() && ctx.claimed.empty() && reads == 1);
     }
 
     ctx = Context();
     writeOk = false;
     PollSteelSeries(ctx);
-    assert(ctx.out.empty() && ctx.claimed.empty() && writes == 1 && reads == 0);
+    assert(ctx.observations.empty() && ctx.out.empty() && ctx.claimed.empty() && writes == 1 && reads == 0);
     ctx = Context();
     openOk = false;
     PollSteelSeries(ctx);
-    assert(ctx.out.empty() && ctx.claimed.empty() && opens == 1 && writes == 0);
+    assert(ctx.observations.empty() && ctx.out.empty() && ctx.claimed.empty() && opens == 1 && writes == 0);
 
     for (int invalid = 0; invalid < 4; ++invalid) {
         ctx = Context();
@@ -128,7 +145,7 @@ int main() {
         if (invalid == 2) ctx.colls[0].iface = 3;
         if (invalid == 3) ctx.colls[0].caps.OutputReportByteLength = 0;
         PollSteelSeries(ctx);
-        assert(ctx.out.empty() && ctx.claimed.empty() && opens == 0 && writes == 0);
+        assert(ctx.observations.empty() && ctx.out.empty() && ctx.claimed.empty() && opens == 0 && writes == 0);
     }
     puts("SteelSeries driver tests passed (Nova Pro PIDs, collections, battery, charging, offline, failures, filtering)");
 }

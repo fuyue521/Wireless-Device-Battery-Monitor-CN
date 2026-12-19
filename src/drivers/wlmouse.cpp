@@ -65,6 +65,8 @@ Reply Query(HidDev& d, int& pct, bool& charging) {
 }  // namespace
 
 void PollWlmouse(PollContext& ctx) {
+    // Single-instance per model: one receiver can expose several matching FFFF collections and the
+    // protocol exposes no per-device id, so no instance hint is set.
     for (const Model& m : kModels) {
         if (ctx.IsClaimed(kVid, m.pid)) continue;
         auto colls = ctx.Find(kVid, m.pid, [](const HidColl& c) { return c.page() == 0xFFFF && c.featLen() >= 65; });
@@ -79,19 +81,23 @@ void PollWlmouse(PollContext& ctx) {
             bool charging = false;
             Reply rep = Query(d, pct, charging);
             if (rep == Reply::None) continue;
-            DeviceStatus s;
-            s.key = L"wlmouse:" + Hex4(m.pid);
-            s.name = m.name;
-            s.kind = DeviceKind::Mouse;
-            s.via = m.receiver ? L"2.4 GHz receiver" : L"USB cable";
-            if (m.receiver) s.graceSec = 1800;  // a sleeping mouse can leave the receiver silent
+            DeviceObservation o;
+            o.identity.source = DeviceSource::Builtin;
+            o.identity.vid = kVid;
+            o.identity.pid = m.pid;
+            o.identity.legacyKey = L"wlmouse:" + Hex4(m.pid);
+            o.name = m.name;
+            o.kind = DeviceKind::Mouse;
+            o.via = m.receiver ? L"2.4 GHz receiver" : L"USB cable";
+            if (m.receiver) o.graceSec = 1800;  // a sleeping mouse can leave the receiver silent
             if (rep == Reply::Asleep) {
-                s.asleep = true;  // shown with the last known value
+                o.asleep = true;  // shown with the last known value
             } else {
-                s.percent = pct;
-                s.charging = charging;
+                o.percent = pct;
+                o.charging = charging;
             }
-            ctx.Add(s, kVid, m.pid);
+            ctx.Add(o);
+            ctx.Claim(kVid, m.pid);
             if (m.receiverPid) ctx.Claim(kVid, m.receiverPid);  // same mouse, already listed via its cable
             break;
         }

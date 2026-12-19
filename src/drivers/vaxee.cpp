@@ -33,25 +33,25 @@ bool Query(HidDev& d, BYTE command, BYTE& value) {
 void PollVaxee(PollContext& ctx) {
     // End the UI's sleeping-device grace period immediately when the physical
     // USB device disappears (including moving the cable from receiver to mouse).
-    static std::map<std::wstring, DeviceStatus> lastGood;
+    static std::map<std::wstring, DeviceObservation> lastGood;
     for (auto it = lastGood.begin(); it != lastGood.end();) {
         bool present = false;
         for (const auto& c : ctx.colls)
             if (c.path == it->first) { present = true; break; }
         if (present) { ++it; continue; }
-        DeviceStatus gone = it->second;
+        DeviceObservation gone = it->second;
         gone.connected = false;
         gone.percent = -1;
         gone.charging = false;
-        ctx.out.push_back(gone);
+        ctx.Add(gone);
         it = lastGood.erase(it);
     }
-    for (const auto& product : ctx.Products(kVid)) {
-        const USHORT pid = product.second;
+    for (auto [vid, pid] : ctx.Products(kVid)) {
         if (!Supported(pid)) continue;
         for (const HidColl* c : ctx.Find(kVid, pid, [](const HidColl& c) {
                  return c.page() == 0xFF05 && c.usage() == 1 && c.featLen() == 64;
              })) {
+            if (ctx.IsInstanceClaimed(*c)) continue;
             HidDev d;
             if (!d.OpenFeatureOnly(*c)) continue;
             BYTE battery = 0;
@@ -59,20 +59,24 @@ void PollVaxee(PollContext& ctx) {
             for (int attempt = 0; attempt < 2 && !valid; ++attempt)
                 valid = Query(d, 0x0B, battery) && battery <= 20;
             if (!valid) continue;  // UI keeps the last reading dimmed during the grace period.
-            DeviceStatus s;
-            s.key = L"vaxee:" + c->path;
-            s.name = pid == kCable        ? L"ZYGEN NP-01S V2 Wireless"
+            DeviceObservation o;
+            o.identity.source = DeviceSource::Builtin;
+            o.identity.vid = vid;
+            o.identity.pid = pid;
+            o.identity.instance = c->path;
+            o.identity.legacyKey = L"vaxee:" + c->path;
+            o.name = pid == kCable        ? L"ZYGEN NP-01S V2 Wireless"
                      : pid == kReceiver8K ? L"VAXEE 8K Wireless"
                                           : L"VAXEE wireless mouse";
-            s.kind = DeviceKind::Mouse;
-            s.via = pid == kCable ? L"USB cable" : L"2.4 GHz receiver";
-            s.percent = battery * 5;
-            s.graceSec = 1800;
+            o.kind = DeviceKind::Mouse;
+            o.via = pid == kCable ? L"USB cable" : L"2.4 GHz receiver";
+            o.percent = battery * 5;
+            o.graceSec = 1800;
             BYTE charging = 0;
-            if (Query(d, 0x10, charging)) s.charging = charging != 0;
-            lastGood[c->path] = s;
-            ctx.Add(s, kVid, pid);
-            break;
+            if (Query(d, 0x10, charging)) o.charging = charging != 0;
+            lastGood[c->path] = o;
+            ctx.Add(o, c->path);
+            ctx.Claim(vid, pid);
         }
     }
 }

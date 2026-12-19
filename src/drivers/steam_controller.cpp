@@ -14,7 +14,7 @@ const wchar_t* SteamControllerTransport(USHORT pid) {
     }
 }
 
-bool ReadSteamBattery(HidDev& dev, bool legacy, bool puck, DeviceStatus& status) {
+bool ReadSteamBattery(HidDev& dev, bool legacy, bool puck, DeviceObservation& status) {
     std::vector<BYTE> report;
     // The puck exposes four slots even when fewer controllers are connected.
     bool receivedInput = false;
@@ -49,21 +49,27 @@ void PollSteamController(PollContext& ctx) {
         if (!transport) continue;
         const bool puck = c.pid == 0x1304;
         if (puck && c.usage() != 0x01) continue;  // skip the charging contacts collection
+        if (ctx.IsInstanceClaimed(c)) continue;
 
         HidDev dev;
         if (!dev.Open(c)) continue;
-        DeviceStatus status;
+        DeviceObservation status;
         const bool legacy = c.pid == 0x1142;
         if (!ReadSteamBattery(dev, legacy, puck, status)) continue;
 
         UINT hash = 2166136261u;
         for (wchar_t ch : c.path) { hash ^= ch; hash *= 16777619u; }
-        status.key = L"steam:" + Hex4(c.pid) + L":" + std::to_wstring(hash);
+        status.identity.source = DeviceSource::Builtin;
+        status.identity.vid = c.vid;
+        status.identity.pid = c.pid;
+        status.identity.instance = c.path;
+        status.identity.legacyKey = L"steam:" + Hex4(c.pid) + L":" + std::to_wstring(hash);
         status.name = HidProduct(c);
         if (legacy || puck || c.pid == 0x1305 || status.name.empty())
             status.name = L"Steam Controller";
         status.kind = DeviceKind::Gamepad;
         status.via = transport;
-        ctx.Add(status, c.vid, c.pid);
+        ctx.Add(status, c.path);
+        ctx.Claim(c.vid, c.pid);
     }
 }

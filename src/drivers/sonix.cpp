@@ -95,6 +95,7 @@ void PollSonix(PollContext& ctx) {
                  return c.iface == 3 && c.page() == 0xFF60 && c.usage() == 0x0061 && c.outLen() == 1 + kLen &&
                         c.inLen() == 1 + kLen;
              })) {
+            if (ctx.IsInstanceClaimed(*c)) continue;
             HidDev d;
             if (!d.Open(*c)) continue;
             // Keep the original SONiX query and its wake-up retry unchanged, then fall back
@@ -104,17 +105,21 @@ void PollSonix(PollContext& ctx) {
             bool charging = false;
             if (level < 0) level = QueryLevelQy98(d, &charging);
             if (level < 0) continue;
-            DeviceStatus s;
-            s.key = L"sonix:" + Hex4(vid) + L":" + Hex4(pid);
-            s.name = KeyboardName(*c);
-            s.kind = DeviceKind::Keyboard;
-            s.via = L"2.4 GHz receiver";
-            s.connected = level >= 1 && level <= 100;  // 0: keyboard off, out of range or in another mode
-            if (s.connected) s.percent = level;
-            s.charging = s.connected && charging;
-            s.graceSec = 1800;  // keep the last value if a sleeping keyboard stops answering
-            ctx.Add(s, vid, pid);
-            break;
+            DeviceObservation o;
+            o.identity.source = DeviceSource::Builtin;
+            o.identity.vid = vid;
+            o.identity.pid = pid;
+            o.identity.instance = c->path;
+            o.identity.legacyKey = L"sonix:" + Hex4(vid) + L":" + Hex4(pid);
+            o.name = KeyboardName(*c);
+            o.kind = DeviceKind::Keyboard;
+            o.via = L"2.4 GHz receiver";
+            o.connected = level >= 1 && level <= 100;  // 0: keyboard off, out of range or in another mode
+            if (o.connected) o.percent = level;
+            o.charging = o.connected && charging;
+            o.graceSec = 1800;  // keep the last value if a sleeping keyboard stops answering
+            ctx.Add(o, c->path);
+            ctx.Claim(vid, pid);
         }
     }
 }

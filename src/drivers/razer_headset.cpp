@@ -48,6 +48,19 @@ namespace {
 
 constexpr ULONGLONG kMinIntervalMs = 5 * 60 * 1000;
 
+DeviceObservation HeadsetObservation(USHORT pid, const std::wstring& legacyKey, const std::wstring& name,
+                                     const std::wstring& via) {
+    DeviceObservation s;
+    s.identity.source = DeviceSource::Builtin;
+    s.identity.vid = 0x1532;
+    s.identity.pid = pid;
+    s.identity.legacyKey = legacyKey;
+    s.name = name;
+    s.kind = DeviceKind::Headset;
+    s.via = via;
+    return s;
+}
+
 std::vector<BYTE> Packet(BYTE dir, BYTE cls) {
     std::vector<BYTE> b(64, 0);
     b[0] = 0x02;
@@ -72,7 +85,7 @@ bool Get(HidDev& d, BYTE cls, std::vector<BYTE>& reply) {
     return false;
 }
 
-struct Cached { ULONGLONG at = 0; DeviceStatus status; bool valid = false; };
+struct Cached { ULONGLONG at = 0; DeviceObservation status; bool valid = false; };
 std::map<USHORT, Cached> g_cache;
 
 const wchar_t* Name(USHORT pid) { return (pid == 0x0576 || pid == 0x0577) ? L"Razer BlackShark V3 Pro" : L"Razer BlackShark V3"; }
@@ -142,14 +155,12 @@ void PollBlackSharkV2HyperSpeed(PollContext& ctx) {
         const int level = HsQuery(d, 0x21);
         if (level < 0 || level > 100) continue;
         const int charging = HsQuery(d, 0x2A);
-        DeviceStatus s;
-        s.key = L"blackshark:" + Hex4(pid);
-        s.name = L"Razer BlackShark V2 HyperSpeed";
-        s.kind = DeviceKind::Headset;
-        s.via = L"2.4 GHz receiver";
+        DeviceObservation s = HeadsetObservation(pid, L"blackshark:" + Hex4(pid), L"Razer BlackShark V2 HyperSpeed",
+                                                 L"2.4 GHz receiver");
         s.percent = level;
         s.charging = charging > 0;
-        ctx.Add(s, 0x1532, pid);
+        ctx.Add(s);
+        ctx.Claim(0x1532, pid);
         return;
     }
     // Fallback for firmware exposing the control collection on FF00.
@@ -160,14 +171,12 @@ void PollBlackSharkV2HyperSpeed(PollContext& ctx) {
         const int level = HsQuery(d, 0x21);
         if (level < 0 || level > 100) continue;
         const int charging = HsQuery(d, 0x2A);
-        DeviceStatus s;
-        s.key = L"blackshark:" + Hex4(pid);
-        s.name = L"Razer BlackShark V2 HyperSpeed";
-        s.kind = DeviceKind::Headset;
-        s.via = L"2.4 GHz receiver";
+        DeviceObservation s = HeadsetObservation(pid, L"blackshark:" + Hex4(pid), L"Razer BlackShark V2 HyperSpeed",
+                                                 L"2.4 GHz receiver");
         s.percent = level;
         s.charging = charging > 0;
-        ctx.Add(s, 0x1532, pid);
+        ctx.Add(s);
+        ctx.Claim(0x1532, pid);
         return;
     }
 }
@@ -195,11 +204,8 @@ void PollBlackSharkV2Pro2020(PollContext& ctx) {
             const bool offline = read == maxReads - 1 && std::equal(std::begin(stale), std::end(stale), r.begin());
             if (!fresh && !offline) continue;
 
-            DeviceStatus s;
-            s.key = L"blackshark:" + Hex4(pid);
-            s.name = L"Razer BlackShark V2 Pro (2020)";
-            s.kind = DeviceKind::Headset;
-            s.via = L"2.4 GHz receiver";
+            DeviceObservation s = HeadsetObservation(pid, L"blackshark:" + Hex4(pid),
+                                                     L"Razer BlackShark V2 Pro (2020)", L"2.4 GHz receiver");
             s.millivolts = fresh ? (r[12] << 8) | r[13] : 0;
             s.connected = s.millivolts != 0;
             if (s.connected) {
@@ -207,7 +213,8 @@ void PollBlackSharkV2Pro2020(PollContext& ctx) {
                 // The receiver can jump to 80% as soon as charging starts, even from 10%.
                 if (!s.charging && r[14] <= 100) s.percent = r[14];
             }
-            ctx.Add(s, vid, pid);
+            ctx.Add(s);
+            ctx.Claim(vid, pid);
             return;
         }
     }
@@ -265,14 +272,12 @@ void PollBlackSharkV2Pro2023(PollContext& ctx) {
         int level = PaQuery(d, 0x21);
         if (level < 0 || level > 100) continue;
         int charging = PaQuery(d, 0x2A);
-        DeviceStatus s;
-        s.key = L"blackshark:" + Hex4(pid);
-        s.name = L"Razer BlackShark V2 Pro (2023)";
-        s.kind = DeviceKind::Headset;
-        s.via = L"2.4 GHz receiver";
+        DeviceObservation s = HeadsetObservation(pid, L"blackshark:" + Hex4(pid), L"Razer BlackShark V2 Pro (2023)",
+                                                 L"2.4 GHz receiver");
         s.percent = level;
         s.charging = charging > 0;
-        ctx.Add(s, 0x1532, pid);
+        ctx.Add(s);
+        ctx.Claim(0x1532, pid);
         return;
     }
 }
@@ -402,14 +407,12 @@ void PollBarracudaX(PollContext& ctx) {
             int cable = level >= 0 ? link.Get(0x2A) : -1;
             link.RemoteMode(false);
             if (level < 0 || level > 100) continue;
-            DeviceStatus s;
-            s.key = L"barracuda:" + Hex4(pid);
-            s.name = L"Razer Barracuda X (2022)";
-            s.kind = DeviceKind::Headset;
-            s.via = L"2.4 GHz receiver";
+            DeviceObservation s = HeadsetObservation(pid, L"barracuda:" + Hex4(pid), L"Razer Barracuda X (2022)",
+                                                     L"2.4 GHz receiver");
             s.percent = level;
             s.charging = cable == 1;
-            ctx.Add(s, 0x1532, pid);
+            ctx.Add(s);
+            ctx.Claim(0x1532, pid);
             break;
         }
     }
@@ -452,7 +455,8 @@ void PollBlackSharkV3X(PollContext& ctx) {
         if (colls.empty()) continue;
         Cached& cache = g_cache[pid];
         if (cache.valid && GetTickCount64() - cache.at < kMinIntervalMs) {
-            ctx.Add(cache.status, 0x1532, pid);
+            ctx.Add(cache.status);
+            ctx.Claim(0x1532, pid);
             continue;
         }
         HidDev d;
@@ -460,21 +464,21 @@ void PollBlackSharkV3X(PollContext& ctx) {
         BYTE level = 0, charging = 0;
         if (!V3xGet(d, 0x80, level) || level > 100) continue;
         V3xGet(d, 0x84, charging);
-        DeviceStatus s;
-        s.key = L"blackshark:" + Hex4(pid);
-        s.name = L"Razer BlackShark V3 X";
-        s.kind = DeviceKind::Headset;
-        s.via = pid == 0x057D ? L"2.4 GHz receiver" : L"USB cable";
+        DeviceObservation s = HeadsetObservation(pid, L"blackshark:" + Hex4(pid), L"Razer BlackShark V3 X",
+                                                 pid == 0x057D ? L"2.4 GHz receiver" : L"USB cable");
         s.percent = level;
         s.charging = charging == 1;
         cache = { GetTickCount64(), s, true };
-        ctx.Add(s, 0x1532, pid);
+        ctx.Add(s);
+        ctx.Claim(0x1532, pid);
     }
 }
 
 }  // namespace
 
 void PollRazerHeadsets(PollContext& ctx) {
+    // Single-instance per model: these protocols expose no per-device id and a headset can expose
+    // alternative collections, so each PID keeps its model-level identity without an instance hint.
     PollBlackSharkV2HyperSpeed(ctx);
     PollBarracudaX(ctx);
     PollBlackSharkV2Pro2020(ctx);
@@ -486,7 +490,8 @@ void PollRazerHeadsets(PollContext& ctx) {
         if (colls.empty()) continue;
         Cached& cache = g_cache[pid];
         if (cache.valid && GetTickCount64() - cache.at < kMinIntervalMs) {
-            ctx.Add(cache.status, 0x1532, pid);
+            ctx.Add(cache.status);
+            ctx.Claim(0x1532, pid);
             continue;
         }
         HidDev d;
@@ -499,14 +504,11 @@ void PollRazerHeadsets(PollContext& ctx) {
         d.Flush();
         std::vector<BYTE> r;
         if (!Get(d, 0x21, r) || r[13] > 100) continue;
-        DeviceStatus s;
-        s.key = L"blackshark:" + Hex4(pid);
-        s.name = Name(pid);
-        s.kind = DeviceKind::Headset;
-        s.via = L"2.4 GHz receiver";
+        DeviceObservation s = HeadsetObservation(pid, L"blackshark:" + Hex4(pid), Name(pid), L"2.4 GHz receiver");
         s.percent = r[13];
         s.charging = r[14] != 0;
         cache = { GetTickCount64(), s, true };
-        ctx.Add(s, 0x1532, pid);
+        ctx.Add(s);
+        ctx.Claim(0x1532, pid);
     }
 }

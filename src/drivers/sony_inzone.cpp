@@ -89,6 +89,8 @@ int LowestBudOut(const std::vector<BYTE>& p) {
 }  // namespace
 
 void PollSonyInzone(PollContext& ctx) {
+    // Single-instance per model: a receiver can expose several matching FF04 collections and the
+    // protocol exposes no per-device id, so no instance hint is set.
     // minPayload: headsets reply [charging][percent];
     // buds reply 3x [status][percent] for both buds + case.
     struct Model { USHORT pid; const wchar_t* name; bool buds; size_t minPayload; };
@@ -97,12 +99,15 @@ void PollSonyInzone(PollContext& ctx) {
                             Model{ 0x0EC2, L"Sony INZONE Buds", true, 6 } }) {
         if (ctx.IsClaimed(0x054C, m.pid)) continue;
         auto status = [&] {
-            DeviceStatus s;
-            s.key = L"inzone:" + Hex4(m.pid);
-            s.name = m.name;
-            s.kind = DeviceKind::Headset;
-            s.via = L"2.4 GHz receiver";
-            return s;
+            DeviceObservation o;
+            o.identity.source = DeviceSource::Builtin;
+            o.identity.vid = 0x054C;
+            o.identity.pid = m.pid;
+            o.identity.legacyKey = L"inzone:" + Hex4(m.pid);
+            o.name = m.name;
+            o.kind = DeviceKind::Headset;
+            o.via = L"2.4 GHz receiver";
+            return o;
         };
         bool added = false, noReply = false;
         auto filter = [](const HidColl& c) { return c.page() == 0xFF04 && c.outLen() >= 64; };
@@ -113,27 +118,29 @@ void PollSonyInzone(PollContext& ctx) {
             Reply reply = GetBattery(d, m.minPayload, p);
             if (reply == Reply::NoReply) noReply = true;
             if (reply != Reply::Ok) continue;
-            DeviceStatus s = status();
+            DeviceObservation o = status();
             if (m.buds) {
                 int lvl = LowestBudOut(p);
-                s.connected = lvl >= 0;
-                s.percent = lvl;
+                o.connected = lvl >= 0;
+                o.percent = lvl;
             } else {
                 bool offline = p[1] == 0xFF;
-                s.connected = !offline;
-                s.percent = offline ? -1 : (p[1] <= 100 ? p[1] : -1);
-                s.charging = p[0] != 0;
+                o.connected = !offline;
+                o.percent = offline ? -1 : (p[1] <= 100 ? p[1] : -1);
+                o.charging = p[0] != 0;
             }
-            ctx.Add(s, 0x054C, m.pid);
+            ctx.Add(o);
+            ctx.Claim(0x054C, m.pid);
             added = true;
             break;
         }
         // Buds: the dongle took the request but no collection answered, which is what it does with both
         // buds in the case. Add them as not connected (hidden) rather than treating the dongle as missing.
         if (m.buds && noReply && !added) {
-            DeviceStatus s = status();
-            s.connected = false;
-            ctx.Add(s, 0x054C, m.pid);
+            DeviceObservation o = status();
+            o.connected = false;
+            ctx.Add(o);
+            ctx.Claim(0x054C, m.pid);
         }
     }
 }

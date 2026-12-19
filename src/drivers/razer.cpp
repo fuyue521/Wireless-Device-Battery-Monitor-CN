@@ -115,6 +115,9 @@ DeviceKind Kind(const std::vector<HidColl>& colls, USHORT vid, USHORT pid) {
 
 void PollRazer(PollContext& ctx) {
     std::vector<std::wstring> seenNames;
+    std::vector<DeviceObservation> found;
+    // Single-instance per model: several 91-byte feature collections can belong to one device and
+    // cable/dongle links are merged by cleaned product name; no per-device id is exposed.
     for (auto [vid, pid] : ctx.Products(0x1532)) {
         for (const HidColl* c : ctx.Find(vid, pid, [](const HidColl& c) { return c.featLen() == 91; })) {
             HidDev d;
@@ -134,32 +137,36 @@ void PollRazer(PollContext& ctx) {
             if (res != Rz::Ok && sawOffline) res = Rz::Offline;
             if (res != Rz::Ok && res != Rz::Offline) continue;
 
-            DeviceStatus s;
-            s.key = L"razer:" + Hex4(pid);
-            s.name = CleanName(HidProduct(*c));
-            s.kind = Kind(ctx.colls, vid, pid);
-            if (s.kind == DeviceKind::Other) s.kind = GuessKind(s.name);
-            s.via = L"Razer receiver";
-            s.graceSec = 120;  // retain the last reading briefly when Synapse prevents a valid reply
+            DeviceObservation o;
+            o.identity.source = DeviceSource::Builtin;
+            o.identity.vid = vid;
+            o.identity.pid = pid;
+            o.identity.legacyKey = L"razer:" + Hex4(pid);
+            o.name = CleanName(HidProduct(*c));
+            o.kind = Kind(ctx.colls, vid, pid);
+            if (o.kind == DeviceKind::Other) o.kind = GuessKind(o.name);
+            o.via = L"Razer receiver";
+            o.graceSec = 120;  // retain the last reading briefly when Synapse prevents a valid reply
             if (res == Rz::Offline) {
-                s.connected = false;
+                o.connected = false;
             } else {
-                s.percent = Clamp100((args[1] * 100 + 127) / 255);
+                o.percent = Clamp100((args[1] * 100 + 127) / 255);
                 std::vector<BYTE> ch;
-                if (Command(d, tid, 0x07, 0x84, 0x02, ch) == Rz::Ok) s.charging = ch[1] == 1;
+                if (Command(d, tid, 0x07, 0x84, 0x02, ch) == Rz::Ok) o.charging = ch[1] == 1;
             }
             // A wireless mouse plugged in for charging shows up twice (cable + dongle); keep one.
             bool dup = false;
-            for (auto& n : seenNames) dup |= n == s.name;
+            for (auto& n : seenNames) dup |= n == o.name;
+            ctx.Claim(vid, pid);
             if (!dup) {
-                seenNames.push_back(s.name);
-                ctx.Add(s, vid, pid);
+                seenNames.push_back(o.name);
+                found.push_back(o);
             } else {
-                ctx.Claim(vid, pid);
-                for (auto& o : ctx.out)
-                    if (o.name == s.name && s.charging) o.charging = true;
+                for (auto& prev : found)
+                    if (prev.name == o.name && o.charging) prev.charging = true;
             }
             break;
         }
     }
+    for (const auto& o : found) ctx.Add(o);
 }

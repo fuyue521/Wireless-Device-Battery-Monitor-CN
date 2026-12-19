@@ -56,26 +56,29 @@ void PollRongyuan(PollContext& ctx) {
             if (!QueryStatus(d, r)) continue;
             std::wstring product = HidProduct(*c);
             bool generic = product.empty() || product.find(L"Receiver") != std::wstring::npos || product.find(L"2.4G") != std::wstring::npos;
-            bool any = false;
             // Slot layout: [2] keyboard %, [3] mouse %, [4] keyboard offline, [5] mouse offline.
             for (int slot = 0; slot < 2; slot++) {
                 bool keyboard = slot == 0;
                 if (r[keyboard ? 4 : 5] != 0) continue;  // nothing connected in this slot
                 BYTE level = r[keyboard ? 2 : 3];
-                DeviceStatus s;
-                s.key = L"rongyuan:" + Hex4(vid) + L":" + Hex4(pid) + (keyboard ? L":kb" : L":ms");
-                if (vid == 0x3151 && pid == 0x402D && !keyboard) s.name = L"Attack Shark R3";
-                else if (generic) s.name = keyboard ? L"Wireless keyboard" : L"Wireless mouse";
-                else s.name = product;
-                s.kind = keyboard ? DeviceKind::Keyboard : DeviceKind::Mouse;
-                s.via = L"2.4 GHz receiver";
-                if (level >= 1 && level <= 100) s.percent = level;
-                ctx.out.push_back(s);
-                any = true;
+                const std::wstring instance = c->path + (keyboard ? L":kb" : L":ms");
+                if (ctx.IsInstanceClaimed(instance)) continue;
+                DeviceObservation o;
+                o.identity.source = DeviceSource::Builtin;
+                o.identity.vid = vid;
+                o.identity.pid = pid;
+                o.identity.container = c->path;  // physical receiver (the two slots are sub-devices)
+                o.identity.instance = instance;
+                o.identity.legacyKey = L"rongyuan:" + Hex4(vid) + L":" + Hex4(pid) + (keyboard ? L":kb" : L":ms");
+                if (vid == 0x3151 && pid == 0x402D && !keyboard) o.name = L"Attack Shark R3";
+                else if (generic) o.name = keyboard ? L"Wireless keyboard" : L"Wireless mouse";
+                else o.name = product;
+                o.kind = keyboard ? DeviceKind::Keyboard : DeviceKind::Mouse;
+                o.via = L"2.4 GHz receiver";
+                if (level >= 1 && level <= 100) o.percent = level;
+                ctx.Add(o, instance);
             }
             ctx.Claim(vid, pid);
-            (void)any;
-            break;
         }
     }
 }

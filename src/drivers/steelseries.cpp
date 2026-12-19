@@ -14,9 +14,12 @@ bool WriteRead(HidDev& d, std::vector<BYTE> req, std::vector<BYTE>& resp, int ti
     return d.Write(req) && d.Read(resp, timeoutMs) > 0;
 }
 
-DeviceStatus Headset(USHORT pid, const wchar_t* name) {
-    DeviceStatus s;
-    s.key = L"steelseries:" + Hex4(pid);
+DeviceObservation Headset(USHORT pid, const wchar_t* name) {
+    DeviceObservation s;
+    s.identity.source = DeviceSource::Builtin;
+    s.identity.vid = 0x1038;
+    s.identity.pid = pid;
+    s.identity.legacyKey = L"steelseries:" + Hex4(pid);
     s.name = name;
     s.kind = DeviceKind::Headset;
     s.via = L"2.4 GHz receiver";
@@ -26,7 +29,7 @@ DeviceStatus Headset(USHORT pid, const wchar_t* name) {
 // ---- headsets ----------------------------------------------------------------------------------
 
 // Arctis 1 / 1 Xbox / 7X: 06 12 -> [2]==01 offline, [3] %.
-bool Arctis1(HidDev& d, USHORT pid, DeviceStatus& s) {
+bool Arctis1(HidDev& d, USHORT pid, DeviceObservation& s) {
     std::vector<BYTE> r;
     if (!WriteRead(d, { 0x06, 0x12 }, r) || r.size() < 4) return false;
     s = Headset(pid, L"SteelSeries Arctis 1 Wireless");
@@ -36,7 +39,7 @@ bool Arctis1(HidDev& d, USHORT pid, DeviceStatus& s) {
 }
 
 // Arctis 7 / 7 2019 / Pro 2019: 06 18 -> [2] %.
-bool Arctis7(HidDev& d, USHORT pid, DeviceStatus& s) {
+bool Arctis7(HidDev& d, USHORT pid, DeviceObservation& s) {
     std::vector<BYTE> r;
     if (!WriteRead(d, { 0x06, 0x18 }, r) || r.size() < 3) return false;
     s = Headset(pid, pid == 0x1252 ? L"SteelSeries Arctis Pro" : L"SteelSeries Arctis 7");
@@ -46,7 +49,7 @@ bool Arctis7(HidDev& d, USHORT pid, DeviceStatus& s) {
 }
 
 // Arctis 9: 00 20 -> [3] raw (0x64..0x9A), [4]==01 charging.
-bool Arctis9(HidDev& d, USHORT pid, DeviceStatus& s) {
+bool Arctis9(HidDev& d, USHORT pid, DeviceObservation& s) {
     std::vector<BYTE> r;
     if (!WriteRead(d, { 0x00, 0x20 }, r) || r.size() < 5) return false;
     s = Headset(pid, L"SteelSeries Arctis 9");
@@ -64,7 +67,7 @@ bool ArctisProCmd(HidDev& d, BYTE cmd, std::vector<BYTE>& r) {
     return WriteRead(d, { cmd, 0xAA }, r) && !r.empty();  // in case a firmware numbers its reports
 }
 
-bool ArctisProWireless(HidDev& d, USHORT pid, DeviceStatus& s) {
+bool ArctisProWireless(HidDev& d, USHORT pid, DeviceObservation& s) {
     std::vector<BYTE> r;
     if (!ArctisProCmd(d, 0x41, r)) return false;
     s = Headset(pid, L"SteelSeries Arctis Pro Wireless");
@@ -74,7 +77,7 @@ bool ArctisProWireless(HidDev& d, USHORT pid, DeviceStatus& s) {
 }
 
 // Arctis Nova Pro Wireless: 06 B0 -> [15] status (01 offline, 02 charging), [6] level 0..8.
-bool NovaProWireless(HidDev& d, USHORT pid, DeviceStatus& s) {
+bool NovaProWireless(HidDev& d, USHORT pid, DeviceObservation& s) {
     std::vector<BYTE> r;
     if (!WriteRead(d, { 0x06, 0xB0 }, r) || r.size() < 16) return false;
     s = Headset(pid, L"SteelSeries Arctis Nova Pro Wireless");
@@ -85,7 +88,7 @@ bool NovaProWireless(HidDev& d, USHORT pid, DeviceStatus& s) {
 }
 
 // Nova family: 00 B0 -> status block; layout depends on the model.
-bool NovaFamily(HidDev& d, USHORT pid, DeviceStatus& s) {
+bool NovaFamily(HidDev& d, USHORT pid, DeviceObservation& s) {
     std::vector<BYTE> r;
     if (!WriteRead(d, { 0x00, 0xB0 }, r) || r.size() < 7) return false;
     if (In(pid, { 0x220E, 0x2212, 0x2216, 0x2236 })) {  // Arctis 7+
@@ -118,9 +121,12 @@ bool NovaFamily(HidDev& d, USHORT pid, DeviceStatus& s) {
 
 // ---- mice --------------------------------------------------------------------------------------
 
-DeviceStatus Mouse(USHORT pid, const wchar_t* name, bool wired) {
-    DeviceStatus s;
-    s.key = L"steelseries:" + Hex4(pid);
+DeviceObservation Mouse(USHORT pid, const wchar_t* name, bool wired) {
+    DeviceObservation s;
+    s.identity.source = DeviceSource::Builtin;
+    s.identity.vid = 0x1038;
+    s.identity.pid = pid;
+    s.identity.legacyKey = L"steelseries:" + Hex4(pid);
     s.name = name;
     s.kind = DeviceKind::Mouse;
     s.via = wired ? L"USB cable" : L"2.4 GHz receiver";
@@ -128,7 +134,7 @@ DeviceStatus Mouse(USHORT pid, const wchar_t* name, bool wired) {
 }
 
 // Aerox 3/5/9 Wireless, Prime Wireless: 92 (wired) / D2 (wireless) -> [1] = (level/5 + 1) | charging<<7.
-bool Aerox(HidDev& d, USHORT pid, DeviceStatus& s) {
+bool Aerox(HidDev& d, USHORT pid, DeviceObservation& s) {
     bool wired = In(pid, { 0x183A, 0x1854, 0x185A, 0x1842 });
     std::vector<BYTE> r;
     if (!WriteRead(d, { 0x00, (BYTE)(wired ? 0x92 : 0xD2) }, r, 300) || r.size() < 2) return false;
@@ -147,13 +153,13 @@ bool Aerox(HidDev& d, USHORT pid, DeviceStatus& s) {
 }
 
 // Rival 3 Wireless (+ Gen 2), Rival 650: AA 01 -> [0] %, [2] charging.
-bool Rival(HidDev& d, USHORT pid, DeviceStatus& s) {
+bool Rival(HidDev& d, USHORT pid, DeviceObservation& s) {
     std::vector<BYTE> r;
     if (!WriteRead(d, { 0x00, 0xAA, 0x01 }, r, 300) || r.size() < 3) return false;
     bool rival650 = pid == 0x172B || pid == 0x1726;
     s = Mouse(pid, rival650 ? L"SteelSeries Rival 650 Wireless" : pid == 0x1872 ? L"SteelSeries Rival 3 Wireless Gen 2" : L"SteelSeries Rival 3 Wireless",
               pid == 0x172B);
-    if (rival650) s.key = L"steelseries:172B";  // one entry whether it answers on the cable or the receiver
+    if (rival650) s.identity.legacyKey = L"steelseries:172B";  // one entry whether it answers on the cable or the receiver
     s.percent = Clamp100(r[0]);
     s.charging = r[2] != 0;
     return true;
@@ -161,7 +167,7 @@ bool Rival(HidDev& d, USHORT pid, DeviceStatus& s) {
 
 // Rival Pro (UWB, hot-swappable batteries): 92 -> 92 00 <mouse %> <flag> <spare battery %>.
 // From the Rival Pro support pull request on rivalcfg (github.com/flozz/rivalcfg/pull/294).
-bool RivalPro(HidDev& d, USHORT pid, DeviceStatus& s) {
+bool RivalPro(HidDev& d, USHORT pid, DeviceObservation& s) {
     d.Flush();
     if (!d.Write({ 0x00, 0x92 })) return false;
     std::vector<BYTE> r;
@@ -181,7 +187,7 @@ bool RivalPro(HidDev& d, USHORT pid, DeviceStatus& s) {
 struct Model {
     std::vector<USHORT> pids;
     bool (*accept)(const HidColl&);
-    bool (*poll)(HidDev&, USHORT, DeviceStatus&);
+    bool (*poll)(HidDev&, USHORT, DeviceObservation&);
 };
 
 bool PageFF43(const HidColl& c) { return c.page() == 0xFF43 && c.usage() == 0x0202; }
@@ -209,23 +215,29 @@ const Model kModels[] = {
 }  // namespace
 
 void PollSteelSeries(PollContext& ctx) {
+    std::vector<DeviceObservation> found;
+    // Single-instance per model: a device can expose alternative collections (e.g. FF00/FFC0) and
+    // Rival 650 merges its cable and receiver links; the protocols expose no per-device id.
     for (auto [vid, pid] : ctx.Products(0x1038)) {
         for (const auto& m : kModels) {
             if (!In(pid, m.pids)) continue;
             for (const HidColl* c : ctx.Find(vid, pid, m.accept)) {
                 HidDev d;
-                DeviceStatus s;
+                DeviceObservation s;
                 if (!d.Open(*c) || !m.poll(d, pid, s)) continue;
                 // A Rival 650 charging on its cable can answer on both products; keep the cable's reading.
-                auto dup = std::find_if(ctx.out.begin(), ctx.out.end(), [&](const DeviceStatus& o) { return o.key == s.key; });
-                if (dup == ctx.out.end()) ctx.Add(s, vid, pid);
+                ctx.Claim(vid, pid);
+                auto dup = std::find_if(found.begin(), found.end(), [&](const DeviceObservation& o) {
+                    return o.identity.legacyKey == s.identity.legacyKey;
+                });
+                if (dup == found.end()) found.push_back(s);
                 else {
                     if (s.via == L"USB cable") *dup = s;
-                    ctx.Claim(vid, pid);
                 }
                 break;
             }
             break;
         }
     }
+    for (const auto& o : found) ctx.Add(o);
 }
