@@ -46,6 +46,15 @@ They are recorded here as the exceptions required by the identity migration.
 | upstream batch 1 | `mchose_v9pro.cpp` | 291D:385D BLK dongle reply has no per-unit id; one headset per model key. |
 | upstream batch 1 | `mchose_v9turbo.cpp` | V9 Turbo family PIDs identify the model only; reply carries no per-unit id. |
 | upstream batch 1 | `xiberia.cpp` | K03S reply has no per-unit id; product string and receiver PID select the model. |
+| upstream batch 2 | `crociris.cpp` | GetDeviceStatus reply carries no per-unit id; the 8K receiver identifies the mouse. |
+| upstream batch 2 | `hecate_mojhon.cpp` | HECATE cable and receiver links are one headset; MOJHON reply has no per-unit id. |
+| upstream batch 2 | `dexp.cpp` | Status reply has no per-device id; only receiver VID/PID and link flag are available. |
+| upstream batch 2 | `raigor.cpp` | Status page and wake frame carry no per-unit id; model key is VID:PID. |
+| upstream batch 2 | `darkrim.cpp` | GET response carries no device instance id. |
+| upstream batch 2 | `solakaka.cpp` | Receiver and cable links of one mouse share the model key; no serial reported. |
+| upstream batch 2 | `scyrox.cpp` | Active-profile frame carries no serial or unit id. |
+| upstream batch 2 | `ml903_nearlink.cpp` | Reply carries no per-unit id; PIDs select the receiver model. |
+| upstream batch 2 | `pressplay_icarus.cpp` | ICARUS and AJAZZ NearLink replies carry no per-unit id; each PID family keeps its own model key. |
 | fallback | `headsetcontrol.cpp` | JSON result identifies a model by VID/PID only, not a physical unit. |
 | fallback | `generic.cpp` HID | Standard HID battery usage exposes no model-level instance id; the old model key is kept. |
 | fallback | `xinput.cpp` | XInput slots are distinct; a model with the same PID in another backend can only be distinguished by slot. |

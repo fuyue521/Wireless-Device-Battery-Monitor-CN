@@ -115,6 +115,16 @@ void PollMchoseHeadset(PollContext& ctx);  // MCHOSE V9 Pro 2 headset (3837:6011
 void PollMchoseV9Pro(PollContext& ctx);  // MCHOSE first-generation V9 Pro headset dongle (291D:385D)
 void PollMchoseV9Turbo(PollContext& ctx);  // MCHOSE V9 Turbo family headset dongles (3837)
 void PollXiberia(PollContext& ctx);  // XIBERIA K03S Wireless 7.1 receiver (36F9:C001)
+void PollCrociris(PollContext& ctx);  // CROCIRIS X7 series on the 36F9:AA20 8K receiver
+void PollHecateG5(PollContext& ctx);  // HECATE G5 Max headset (35BB:A00B / A211)
+void PollMojhon(PollContext& ctx);    // MOJHON gamepads (E2B7:122C)
+void PollDexp(PollContext& ctx);      // DEXP GS Flare mouse (32C2:0027)
+void PollRaigor(PollContext& ctx);     // Fantech Raigor / 2.4G Mouse dongles (1EA7 / 32C2)
+void PollDarkrim(PollContext& ctx);    // DARKRIM SHADOW receiver (3654:6901)
+void PollSolakaka(PollContext& ctx);   // Solakaka SM809 Pro wireless mouse (04F3:026E/026F)
+void PollScyrox(PollContext& ctx);     // Scyrox V12M on 395A:0006
+void PollMl903Nearlink(PollContext& ctx);  // Thunderobot ML903 NearLink (369B:0024/0114/0134)
+void PollPressPlayIcarus(PollContext& ctx);  // Press Play ICARUS V2 / AJAZZ AJ159NL P NearLink
 void PollRapoo(PollContext& ctx);     // Rapoo VT gaming mice incl. VT1 Pro Max (passive battery reports)
 void PollAreson(PollContext& ctx);    // Areson 25A7 receivers (Redragon M913 / M915)
 void PollMchose(PollContext& ctx);    // MCHOSE mice (L7 / M7 / A7 / K7 families, VID 5253)

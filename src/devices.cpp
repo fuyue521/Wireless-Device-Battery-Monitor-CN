@@ -63,6 +63,7 @@ void PollEveryDriver(PollContext& ctx) {
     PollKysona(ctx);
     PollKeychron(ctx);
     PollCherry(ctx);
+    PollCrociris(ctx);   // CROCIRIS X7 series on the 36F9:AA20 8K receiver
     PollXiberia(ctx);    // XIBERIA K03S Wireless 7.1 (36F9:C001)
     PollArbiter(ctx);    // before Lamzu, which shares the 373E vendor id
     PollLamzu(ctx);
@@ -71,6 +72,7 @@ void PollEveryDriver(PollContext& ctx) {
     PollVaxee(ctx);
     PollWlmouse(ctx);
     PollFinalmouse(ctx);
+    PollScyrox(ctx);     // Scyrox V12M on 395A:0006
     PollNinjutso(ctx);
     PollSprime(ctx);
     PollVgnV98Pro(ctx);
@@ -81,6 +83,7 @@ void PollEveryDriver(PollContext& ctx) {
     PollSonix(ctx);
     PollSonixFefc(ctx);  // SONiX FEFC 0C45:FEFC keyboard receiver
     PollAjazzAj200p(ctx);  // AJAZZ AJ200 / AJ200P 2.4 GHz receivers (VID 363C)
+    PollHecateG5(ctx);   // HECATE G5 Max headset (35BB:A00B / A211)
     PollSemico(ctx);
     PollAjazzAk992(ctx);  // AJAZZ AK992 on the Telink 2.4 GHz receiver
     PollSonyInzone(ctx);
@@ -105,6 +108,9 @@ void PollEveryDriver(PollContext& ctx) {
     PollMchoseV9Turbo(ctx);  // MCHOSE V9 Turbo family headset dongles (3837)
     PollMiscMice(ctx);
     PollFantech(ctx);
+    PollRaigor(ctx);     // Fantech Raigor / 2.4G Mouse dongles (1EA7 / 32C2)
+    PollDexp(ctx);       // DEXP GS Flare mouse (32C2:0027)
+    PollSolakaka(ctx);   // Solakaka SM809 Pro wireless mouse (04F3:026E/026F)
     PollRazerHeadsets(ctx);  // before the generic Razer driver, which shares the vendor id
     PollBarracudaPro(ctx);   // before the generic Razer driver as well
     PollHyperX(ctx);
@@ -128,12 +134,16 @@ void PollEveryDriver(PollContext& ctx) {
     PollGameSirCyclone(ctx);
     Poll8BitDo(ctx);
     PollBeitong(ctx);  // before the XInput fallback, which only sees the receiver as wired
+    PollMojhon(ctx);   // MOJHON gamepads (E2B7:122C), before the XInput fallback
     PollAirPods(ctx);  // before the Bluetooth fallback, which has no level for AirPods
     PollPhoneLink(ctx);
     PollGalaxyBuds(ctx);  // before the Bluetooth fallback, which skips devices already listed by name
     PollMoondrop(ctx);
+    PollDarkrim(ctx);    // DARKRIM SHADOW receiver (3654:6901)
     PollAlienware(ctx);
     PollMaono(ctx);  // MAONO PD200W receiver (352F:040E), experimental battery query
+    PollPressPlayIcarus(ctx);  // Press Play ICARUS V2 / AJAZZ AJ159NL P NearLink
+    PollMl903Nearlink(ctx);    // Thunderobot ML903 NearLink (369B:0024/0114/0134)
     PollHeadsetControl(ctx);
     PollBluetooth(ctx);   // before the generic HID check: Windows' own level wins for the same device
     PollGenericHid(ctx);

@@ -480,6 +480,17 @@ int main() {
             { L"mchose:v9pro1", 0x291D, 0x385D },
             { L"mchose:600A", 0x3837, 0x600A },
             { L"xiberia:k03s:c001", 0x36F9, 0xC001 },
+            { L"crociris:x7", 0x36F9, 0xAA20 },
+            { L"hecate:g5max", 0x35BB, 0xA00B },
+            { L"mojhon:122c", 0xE2B7, 0x122C },
+            { L"dexp:0027", 0x32C2, 0x0027 },
+            { L"raigor:1EA7:0066", 0x1EA7, 0x0066 },
+            { L"darkrim:SHADOW", 0x3654, 0x6901 },
+            { L"solakaka:sm809pro", 0x04F3, 0x026F },
+            { L"scyrox:0006", 0x395A, 0x0006 },
+            { L"thunderobot:ml903:nearlink", 0x369B, 0x0024 },
+            { L"pressplay:icarus-v2", 0x7768, 0x6434 },
+            { L"ajazz:aj159nlp-nearlink", 0x7768, 0x6425 },
         };
         for (const KeyCase& c : cases) {
             auto o = Legacy(c.key, L"Device", 50);

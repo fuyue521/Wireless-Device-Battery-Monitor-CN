@@ -109,6 +109,24 @@ test:
 	./build/mchose_v9turbo_driver_test.exe
 	$(CXX) $(CXXFLAGS) tests/xiberia_driver_test.cpp src/drivers/xiberia.cpp -o build/xiberia_driver_test.exe
 	./build/xiberia_driver_test.exe
+	$(CXX) $(CXXFLAGS) tests/crociris_driver_test.cpp src/drivers/crociris.cpp -o build/crociris_driver_test.exe
+	./build/crociris_driver_test.exe
+	$(CXX) $(CXXFLAGS) tests/hecate_mojhon_driver_test.cpp src/drivers/hecate_mojhon.cpp -o build/hecate_mojhon_driver_test.exe
+	./build/hecate_mojhon_driver_test.exe
+	$(CXX) $(CXXFLAGS) tests/dexp_driver_test.cpp src/drivers/dexp.cpp -o build/dexp_driver_test.exe
+	./build/dexp_driver_test.exe
+	$(CXX) $(CXXFLAGS) tests/raigor_driver_test.cpp src/drivers/raigor.cpp -o build/raigor_driver_test.exe
+	./build/raigor_driver_test.exe
+	$(CXX) $(CXXFLAGS) tests/darkrim_driver_test.cpp src/drivers/darkrim.cpp -o build/darkrim_driver_test.exe
+	./build/darkrim_driver_test.exe
+	$(CXX) $(CXXFLAGS) tests/solakaka_driver_test.cpp src/drivers/solakaka.cpp -o build/solakaka_driver_test.exe
+	./build/solakaka_driver_test.exe
+	$(CXX) $(CXXFLAGS) tests/scyrox_driver_test.cpp src/drivers/scyrox.cpp -o build/scyrox_driver_test.exe
+	./build/scyrox_driver_test.exe
+	$(CXX) $(CXXFLAGS) tests/ml903_nearlink_driver_test.cpp src/drivers/ml903_nearlink.cpp -o build/ml903_nearlink_driver_test.exe
+	./build/ml903_nearlink_driver_test.exe
+	$(CXX) $(CXXFLAGS) tests/pressplay_icarus_driver_test.cpp src/drivers/pressplay_icarus.cpp -o build/pressplay_icarus_driver_test.exe
+	./build/pressplay_icarus_driver_test.exe
 	@# tests/ is the source of truth: the runs above start from an empty build/*_test.exe, so any test
 	@# file without a line in this recipe is caught here instead of silently never running. linux_hid
 	@# is skipped because it needs the Linux shim in src/linux, which this toolchain does not build.

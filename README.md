@@ -45,7 +45,7 @@
 
 截至 **2026-12-19**，原作者已恢复更新：原仓库 <https://github.com/krisgfx9/Wireless-Device-Battery-Monitor> 可正常访问，主分支在 2026-12-14 仍有提交，最新发布为 [v1.1.4](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/releases/tag/v1.1.4)（2026-12-11）。
 
-本分支仍以上游旧基线 `958a60a` 为起点；上游之后的新提交与新版本尚未合并进本分支。以下内容保留为旧基线及历史记录：
+本分支仍以上游旧基线 `958a60a` 为起点，不整体合并上游之后的提交；但已从上游 v1.1.4 之后提交 `2c90c5c` 分批移植设备驱动，并按本分支的 `DeviceObservation` / 归并模块契约适配。以下内容保留为旧基线及历史记录：
 
 - 完整保留上游 Git 历史（379 个提交，基线提交 `958a60a`），各位作者的原始署名与其提交原样未改；
 - 标签 `upstream-final` 指向 `958a60a`，可用于核对本分支起步时的上游版本；
@@ -57,8 +57,8 @@ GPLv3 的授权是永久且不可撤销的，上游更新或下线都不影响�
 
 本仓库是 <https://github.com/krisgfx9/Wireless-Device-Battery-Monitor> 的**修改版本**，按 GNU GPLv3 第 5 条在此显著声明：
 
-- **修改人**：fuyue521（<https://github.com/fuyue521>），修改日期 2026-11-18。
-- **修改内容**：简体中文本地化、默认语言与版本资源中文化、任务栏挂件的单设备显示与滚轮切换、打包方式（NSIS）、设备身份与归并模块重构、移除「支持本项目」赞助链接。逐条清单见下方「本分支相对上游的改动」。
+- **修改人**：fuyue521（<https://github.com/fuyue521>），修改日期 2026-11-18（最近更新 2026-12-19）。
+- **修改内容**：简体中文本地化、默认语言与版本资源中文化、任务栏挂件的单设备显示与滚轮切换、打包方式（NSIS）、设备身份与归并模块重构、移除「支持本项目」赞助链接、分批移植上游设备驱动。逐条清单见下方「本分支相对上游的改动」。
 - **修改性质**：仅修改与新增，未删除上游功能；上游源码文件头部的版权声明、`LICENSE` 文件均保持原样。
 - **历史记录**：上游的完整 Git 提交历史（含每位作者的原始提交）原样保留在本仓库中，`git log` 即可查看；本分支的改动以上游旧基线（`958a60a`）为起点，其后的改动提交作者为本仓库修改人。
 - **许可**：本项目整体仍以 GNU GPLv3（或更高版本）发布，完整对应源码即本仓库；原作者与上游贡献者名单见 [CONTRIBUTORS.md](CONTRIBUTORS.md)。
@@ -76,6 +76,7 @@ GPLv3 的授权是永久且不可撤销的，上游更新或下线都不影响�
 - **移除赞助入口**：本分支不提供赞助链接，右键菜单不再显示「支持本项目…」。
 - **设备身份与归并模块**：设备观测、稳定身份 key、跨来源合并和存在状态统一由归并模块处理，托盘、挂件和 `--list` 共用同一份快照；旧版隐藏/排序设置通过兼容别名继续匹配。
 - **检查更新**：右键菜单新增「检查更新…」，点击后请求 GitHub Releases 的最新 tag 与本地版本比较，有新版本时询问是否打开下载页（只检查、不自动下载安装）。
+- **移植上游设备支持**：从上游提交 `2c90c5c` 分批移植 Akko、AJAZZ、AULA、MCHOSE、VGN、XIBERIA、CROCIRIS、HECATE、MOJHON、DEXP、Fantech Raigor、DARKRIM、Solakaka、Scyrox、Thunderobot、Press Play 等设备驱动，并适配到本分支的 `DeviceObservation` / 归并契约。
 
 > 设备探测仍保持只读；本分支还包含设备身份与归并模块重构，界面层改动包括语言默认值、挂件显示方式与文案。
 
@@ -104,7 +105,8 @@ GPLv3 的授权是永久且不可撤销的，上游更新或下线都不影响�
 | 真无线耳机 | Galaxy Buds、AirPods、Jabra、JBL、漫步者（部分）、水月雨；MCHOSE V9 Pro / V9 Turbo 系列、AULA A7Pro、XIBERIA K03S |
 | 蓝牙设备 | 任何 Windows 能报电量的蓝牙外设 |
 | 手机 | 通过 Phone Link 连接的手机电量 |
-| 国产键鼠 | ATK/VXE、玄派 PD87M（`320F:5088` 2.4G 接收器，支持电量及充电状态）、MCHOSE（含 K99 V3 `3837:3033`、Mix 87-III `3837:300D` 键盘与 A5 Pro/Pro Max）、Rapoo、Kysona、Pulsar、G-Wolves、Endgame、VAXEE、WLmouse、Finalmouse、AULA（含 F99 MAX、X9 Ultra 鼠标）、SONiX（含 FEFC `0C45:FEFC`）、Redragon/Areson、Delux/Ajazz（含 AK992、AJ200/AJ200P）、Attack Shark、达尔优、雷柏、PMOKEY WAVE 75（WOBKEY）、Akko V9 Dash Pro / Dash V9 Ultra、VGN Dragonfly Turbo 等 |
+| 国产键鼠 | ATK/VXE、玄派 PD87M（`320F:5088` 2.4G 接收器，支持电量及充电状态）、MCHOSE（含 K99 V3 `3837:3033`、Mix 87-III `3837:300D` 键盘与 A5 Pro/Pro Max）、Rapoo、Kysona、Pulsar、G-Wolves、Endgame、VAXEE、WLmouse、Finalmouse、AULA（含 F99 MAX、X9 Ultra 鼠标）、SONiX（含 FEFC `0C45:FEFC`）、Redragon/Areson、Delux/Ajazz（含 AK992、AJ200/AJ200P）、Attack Shark、达尔优、雷柏、PMOKEY WAVE 75（WOBKEY）、Akko V9 Dash Pro / Dash V9 Ultra、VGN Dragonfly Turbo、CROCIRIS X7、DEXP GS Flare、Fantech Raigor、DARKRIM SHADOW、Solakaka SM809 Pro、Scyrox V12M、Thunderobot ML903 NearLink、Press Play ICARUS V2、AJAZZ AJ159NL P 等 |
+| 耳机 / 手柄 | HECATE G5 Max、MOJHON 手柄、XIBERIA K03S、DARKRIM SHADOW 等 |
 
 完整型号清单见源码 `src/drivers/` 下各驱动的注释（每个文件头部都标注了协议出处）。
 
@@ -112,7 +114,7 @@ GPLv3 的授权是永久且不可撤销的，上游更新或下线都不影响�
 
 ### 方式一：安装包（推荐）
 
-1. 下载 `Wireless-Device-Battery-Monitor-CN-Setup-1.1.0.exe`（见 Releases）。
+1. 下载 `Wireless-Device-Battery-Monitor-CN-Setup-1.2.0.exe`（见 Releases）。
 2. 双击运行，按中文向导下一步即可；**不需要管理员权限**，默认安装到
    `%LOCALAPPDATA%\Programs\Wireless-Device-Battery-Monitor-CN`。
 3. 安装器可选择"开机自动启动"，装完可直接启动；卸载在"设置 → 应用"里。
@@ -163,7 +165,7 @@ build.bat
 
 ```bash
 make          # 编译
-	make test     # 编译并运行 39 个单元测试（协议字节解析、任务栏定位等）
+	make test     # 编译并运行 48 个单元测试（协议字节解析、任务栏定位等）
 make clean
 ```
 
@@ -174,7 +176,7 @@ make clean
 ```bat
 :: 1) 先构建出 WirelessBattery.exe
 build.bat
-:: 2) 生成 dist\Wireless-Device-Battery-Monitor-CN-Setup-1.1.0.exe
+:: 2) 生成 dist\Wireless-Device-Battery-Monitor-CN-Setup-1.2.0.exe
 installer\build-installer.cmd
 ```
 
@@ -188,7 +190,7 @@ GitHub Actions 承担全部构建与打包，本地只需要工具链用来验�
 
 | 工作流 | 触发 | 做什么 |
 | --- | --- | --- |
-| `ci.yml` | push 到 main、PR、手动 | 秒级静态检查 + Windows 上编译、跑 39 个单元测试、`--list` 冒烟 |
+| `ci.yml` | push 到 main、PR、手动 | 秒级静态检查 + Windows 上编译、跑 48 个单元测试、`--list` 冒烟 |
 | `release.yml` | 推送 `v*` 标签、手动试跑 | 校验 tag、版本号与发布说明 → 编译 → 测试 → NSIS 安装包 + 便携 zip + 对应源码 → `SHA256SUMS.txt` → 发布 Release |
 | `pr-safety.yml` | 外部 PR | 扫描网络访问、启动程序、写文件等危险改动，结果只作提示，不阻断合并 |
 
@@ -221,7 +223,7 @@ Wireless-Device-Battery-Monitor-CN/
 │  └─ drivers/          70+ 个厂商驱动（只读电量协议）
 ├─ lang/                13 种语言词条（zh-CN.txt 为中文）
 ├─ res/                 图标、清单、版本资源
-├─ tests/               39 个单元测试
+├─ tests/               48 个单元测试
 ├─ installer/           NSIS 安装脚本 + 构建脚本 + 第三方声明
 ├─ docs/                截图与协议笔记
 ├─ linux/              实验性 Linux 版（GTK4 托盘）

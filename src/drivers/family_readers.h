@@ -12,3 +12,10 @@ struct BlkReading {
     bool full = false;
 };
 BlkReading BlkQuery(const HidColl& collection);
+
+// Raigor FFB5 status page (raigor.cpp): true with the level from chunk 94 or a wake announcement.
+bool RaigorQueryBattery(HidDev& device, int& percent);
+
+// Press Play ICARUS V2 on FFB2:0001, 64-byte reports: SetOutputAndRead 06 05, reply 06 05 26 with the
+// level at byte 13 (pressplay_icarus.cpp; the AJAZZ NearLink devices share the layout).
+bool IcarusQueryBattery(const HidColl& collection, int& percent);
