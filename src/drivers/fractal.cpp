@@ -16,6 +16,8 @@
 // Adjust Pro does not read a charging flag. Payload byte 22 reads 1 with the headset on its USB cable
 // and 0 over the air (checked on a Scape, firmware as shipped in 2026); it is used as the charging bit.
 // The headset unlinks from the dongle while it sits on its charging stand, so it then shows as off.
+// The dongle and the cable are the same headset and deliberately share one legacy key, so this
+// driver keeps its single-instance behavior: it has no per-link instance hint.
 #include "drivers.h"
 
 namespace {
@@ -50,24 +52,29 @@ void PollFractal(PollContext& ctx) {
              })) {
             HidDev d;
             if (!d.Open(*c)) continue;
-            DeviceStatus s;
-            s.key = L"fractal:scape";  // same entry on the dongle and on the cable
-            s.name = L"Fractal Scape";
-            s.kind = DeviceKind::Headset;
-            s.via = cable ? L"USB cable" : L"2.4 GHz dongle";
+            DeviceObservation o;
+            o.identity.source = DeviceSource::Builtin;
+            o.identity.vid = vid;
+            o.identity.pid = pid;
+            o.identity.legacyKey = L"fractal:scape";  // same entry on the dongle and on the cable
+            o.name = L"Fractal Scape";
+            o.kind = DeviceKind::Headset;
+            o.via = cable ? L"USB cable" : L"2.4 GHz dongle";
             std::vector<BYTE> r;
             if (!cable) {
                 if (!GetState(d, kTypeDongle, r)) continue;
                 if (r[4] != 1) {  // dongle answers, headset off, out of range or on its stand
-                    s.connected = false;
-                    ctx.Add(s, vid, pid);
+                    o.connected = false;
+                    ctx.Add(o);
+                    ctx.Claim(vid, pid);
                     break;
                 }
             }
             if (!GetState(d, kTypeHeadset, r) || r[15] > 100) continue;
-            s.percent = r[15];
-            s.charging = r[23] == 1;
-            ctx.Add(s, vid, pid);
+            o.percent = r[15];
+            o.charging = r[23] == 1;
+            ctx.Add(o);
+            ctx.Claim(vid, pid);
             break;
         }
     }

@@ -12,12 +12,28 @@ int opens = 0, sends = 0, reads = 0;
 int readDelayMs = 0;
 bool openOk = true, featureOpenOk = true, sendOk = true;
 
-HidColl Collection(bool input, USHORT pid = 0x1074) {
+// A realistic HID collection path: the input and feature collections of one receiver share the
+// device instance ("7&<instance>&0"), so the driver can pair them and tell two receivers apart.
+std::wstring DevicePath(bool input, USHORT pid, const wchar_t* instance) {
+    wchar_t pidText[8];
+    swprintf(pidText, 8, L"%04x", pid);
+    return std::wstring(L"\\\\?\\hid#vid_260d&pid_") + pidText + L"&mi_01&col" + (input ? L"01" : L"02") +
+           L"#7&" + instance + L"&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+}
+
+// The per-instance hint the driver derives from that path.
+std::wstring Instance(USHORT pid, const wchar_t* instance) {
+    wchar_t pidText[8];
+    swprintf(pidText, 8, L"%04x", pid);
+    return std::wstring(L"vid_260d&pid_") + pidText + L"&mi_01#7&" + instance + L"&0";
+}
+
+HidColl Collection(bool input, USHORT pid = 0x1074, const wchar_t* instance = L"1111") {
     HidColl c;
     c.vid = 0x260D;
     c.pid = pid;
     c.iface = 1;
-    c.path = input ? L"input" : L"feature";
+    c.path = DevicePath(input, pid, instance);
     c.caps.UsagePage = input ? 0xFF01 : 0xFF02;
     c.caps.Usage = input ? 0 : 2;
     c.caps.InputReportByteLength = input ? 17 : 0;
@@ -43,21 +59,21 @@ PollContext Context(USHORT pid = 0x1074) {
 }  // namespace
 
 bool HidDev::Open(const HidColl& c) {
-    assert(c.path == L"input");
+    assert(c.page() == 0xFF01);
     c_ = c;
     ++opens;
     return openOk;
 }
 bool HidDev::OpenFeatureOnly(const HidColl& c) {
-    assert(c.path == L"feature");
+    assert(c.page() == 0xFF02);
     c_ = c;
     ++opens;
     return featureOpenOk;
 }
 void HidDev::Close() {}
-void HidDev::Flush() { assert(c_.path == L"input"); }
+void HidDev::Flush() { assert(c_.page() == 0xFF01); }
 bool HidDev::SetFeature(const std::vector<BYTE>& request) {
-    assert(c_.path == L"feature");
+    assert(c_.page() == 0xFF02);
     std::vector<BYTE> expected(17, 0);
     expected[0] = 0x08;
     expected[1] = 0x04;
@@ -68,7 +84,7 @@ bool HidDev::SetFeature(const std::vector<BYTE>& request) {
     return sendOk;
 }
 int HidDev::Read(std::vector<BYTE>& out, int timeoutMs) {
-    assert(c_.path == L"input" && !queriedPids.empty() && queriedPids.back() == c_.pid);
+    assert(c_.page() == 0xFF01 && !queriedPids.empty() && queriedPids.back() == c_.pid);
     assert(timeoutMs > 0 && timeoutMs <= 1000);
     ++reads;
     if (readDelayMs) Sleep((DWORD)(timeoutMs < readDelayMs ? timeoutMs : readDelayMs));
@@ -88,11 +104,15 @@ int main() {
     auto ctx = Context();
     replies = { Reply() };
     PollDareu(ctx);
-    assert(ctx.out.size() == 1 && ctx.IsClaimed(0x260D, 0x1074));
-    const auto& s = ctx.out[0];
-    assert(s.name == L"DAREU EM901X" && s.key == L"dareu:260D:1074");
-    assert(s.kind == DeviceKind::Mouse && s.via == L"2.4 GHz receiver");
-    assert(s.percent == 85 && !s.charging && s.connected && !s.asleep);
+    assert(ctx.out.empty());  // the legacy output list is no longer used
+    assert(ctx.observations.size() == 1 && ctx.IsClaimed(0x260D, 0x1074));
+    const auto& o = ctx.observations[0];
+    assert(o.identity.source == DeviceSource::Builtin && o.identity.vid == 0x260D && o.identity.pid == 0x1074);
+    assert(o.identity.legacyKey == L"dareu:260D:1074");
+    assert(o.identity.instance == Instance(0x1074, L"1111") && ctx.IsInstanceClaimed(o.identity.instance));
+    assert(o.name == L"DAREU EM901X" && o.kind == DeviceKind::Mouse && o.via == L"2.4 GHz receiver");
+    assert(o.percent == 85 && !o.charging && o.connected && !o.asleep);
+    assert(o.millivolts == 0 && o.graceSec == 0 && o.detail.empty() && o.levelText.empty());
     assert(opens == 2 && sends == 1 && reads == 1);
     PollDareu(ctx);
     assert(sends == 1);  // already claimed
@@ -101,7 +121,7 @@ int main() {
         ctx = Context();
         replies = { Reply(percent, 2) };
         PollDareu(ctx);
-        assert(ctx.out.size() == 1 && ctx.out[0].percent == percent && ctx.out[0].charging);
+        assert(ctx.observations.size() == 1 && ctx.observations[0].percent == percent && ctx.observations[0].charging);
     }
 
     // Ignore unrelated, truncated, failed and out-of-range reports before a valid reply.
@@ -114,18 +134,18 @@ int main() {
     longReply.push_back(0);
     replies = { wrongId, wrongCommand, failed, shortReply, longReply, Reply(101), Reply(42, 1) };
     PollDareu(ctx);
-    assert(ctx.out.size() == 1 && ctx.out[0].percent == 42 && ctx.out[0].charging);
+    assert(ctx.observations.size() == 1 && ctx.observations[0].percent == 42 && ctx.observations[0].charging);
     assert(sends == 1 && reads == 7);
 
     ctx = Context();
     replies = { wrongId, failed, Reply(255) };
     PollDareu(ctx);
-    assert(ctx.out.empty() && ctx.claimed.empty() && sends == 1);
+    assert(ctx.observations.empty() && ctx.claimed.empty() && sends == 1);
 
     ctx = Context();
     replies.assign(33, wrongCommand);
     PollDareu(ctx);
-    assert(ctx.out.empty() && reads == 32 && sends == 1);  // bounded even under constant traffic
+    assert(ctx.observations.empty() && reads == 32 && sends == 1);  // bounded even under constant traffic
 
     ctx = Context();
     replies.assign(32, wrongCommand);
@@ -133,31 +153,33 @@ int main() {
     ULONGLONG started = GetTickCount64();
     PollDareu(ctx);
     ULONGLONG elapsed = GetTickCount64() - started;
-    assert(ctx.out.empty() && ctx.claimed.empty() && sends == 1 && reads < 32);
+    assert(ctx.observations.empty() && ctx.claimed.empty() && sends == 1 && reads < 32);
     assert(elapsed >= 900 && elapsed < 1500);  // unrelated reports must not restart the one-second deadline
 
     ctx = Context();
     PollDareu(ctx);
-    assert(ctx.out.empty() && ctx.claimed.empty() && sends == 1);  // silence is not 0%
+    assert(ctx.observations.empty() && ctx.claimed.empty() && sends == 1);  // silence is not 0%
     ctx = Context();
     sendOk = false;
     PollDareu(ctx);
-    assert(ctx.out.empty() && sends == 1 && reads == 0);
+    assert(ctx.observations.empty() && sends == 1 && reads == 0);
     ctx = Context();
     openOk = false;
     PollDareu(ctx);
-    assert(ctx.out.empty() && sends == 0);
+    assert(ctx.observations.empty() && sends == 0);
     ctx = Context();
     featureOpenOk = false;
     PollDareu(ctx);
-    assert(ctx.out.empty() && opens == 2 && sends == 0 && reads == 0);
+    assert(ctx.observations.empty() && opens == 2 && sends == 0 && reads == 0);
 
     ctx = Context(0x1090);
     wiredReplies = { Reply(85, 1) };
     PollDareu(ctx);
-    assert(ctx.out.size() == 1 && ctx.IsClaimed(0x260D, 0x1090));
-    assert(ctx.out[0].key == L"dareu:260D:1090" && ctx.out[0].via == L"USB cable");
-    assert(ctx.out[0].percent == 85 && ctx.out[0].charging);
+    assert(ctx.observations.size() == 1 && ctx.IsClaimed(0x260D, 0x1090));
+    const auto& wired = ctx.observations[0];
+    assert(wired.identity.pid == 0x1090 && wired.identity.legacyKey == L"dareu:260D:1090");
+    assert(wired.identity.instance == Instance(0x1090, L"1111") && wired.via == L"USB cable");
+    assert(wired.percent == 85 && wired.charging);
     assert(opens == 2 && sends == 1 && reads == 1);
     PollDareu(ctx);
     assert(sends == 1);
@@ -168,8 +190,10 @@ int main() {
     wiredReplies = { Reply(85, 1) };
     replies = { Reply(80) };
     PollDareu(ctx);
-    assert(ctx.out.size() == 1 && ctx.out[0].via == L"USB cable");
-    assert(ctx.out[0].percent == 85 && sends == 1 && queriedPids[0] == 0x1090);
+    assert(ctx.observations.size() == 1 && ctx.observations[0].via == L"USB cable");
+    assert(ctx.observations[0].identity.pid == 0x1090 && ctx.observations[0].identity.legacyKey == L"dareu:260D:1090");
+    assert(ctx.observations[0].percent == 85 && sends == 1 && queriedPids[0] == 0x1090);
+    assert(ctx.IsClaimed(0x260D, 0x1090) && !ctx.IsClaimed(0x260D, 0x1074));
     assert(replies.size() == 1);  // do not also query the cached receiver
 
     ctx = Context();
@@ -177,19 +201,49 @@ int main() {
     ctx.colls.push_back(Collection(false, 0x1090));
     replies = { Reply(80) };
     PollDareu(ctx);
-    assert(ctx.out.size() == 1 && ctx.out[0].via == L"2.4 GHz receiver");
-    assert(ctx.out[0].percent == 80 && sends == 2 && opens == 4);
+    assert(ctx.observations.size() == 1 && ctx.observations[0].via == L"2.4 GHz receiver");
+    assert(ctx.observations[0].identity.pid == 0x1074 && ctx.observations[0].identity.legacyKey == L"dareu:260D:1074");
+    assert(ctx.observations[0].percent == 80 && sends == 2 && opens == 4);
     assert(queriedPids[0] == 0x1090 && queriedPids[1] == 0x1074);
 
     ctx = Context(0x1090);
     wiredReplies = { wrongId, failed, shortReply, Reply(101), Reply(54) };
     PollDareu(ctx);
-    assert(ctx.out.size() == 1 && ctx.out[0].percent == 54 && !ctx.out[0].charging && reads == 5);
+    assert(ctx.observations.size() == 1 && ctx.observations[0].percent == 54 && !ctx.observations[0].charging && reads == 5);
 
     ctx = Context(0x1090);
     ctx.colls.push_back(ctx.colls[0]);
     PollDareu(ctx);
-    assert(ctx.out.empty() && opens == 0 && sends == 0);
+    assert(ctx.observations.empty() && opens == 0 && sends == 0);
+
+    // Two receivers of the same model: each is paired, claimed and reported with its own instance.
+    ctx = Context();
+    ctx.colls.push_back(Collection(true, 0x1074, L"2222"));
+    ctx.colls.push_back(Collection(false, 0x1074, L"2222"));
+    replies = { Reply(80), Reply(60, 1) };
+    PollDareu(ctx);
+    assert(ctx.observations.size() == 2);
+    const auto& first = ctx.observations[0];
+    const auto& second = ctx.observations[1];
+    assert(first.identity.instance == Instance(0x1074, L"1111"));
+    assert(second.identity.instance == Instance(0x1074, L"2222"));
+    assert(first.identity.instance != second.identity.instance);
+    assert(first.identity.legacyKey == L"dareu:260D:1074" && second.identity.legacyKey == L"dareu:260D:1074");
+    assert(first.identity.source == DeviceSource::Builtin && second.identity.source == DeviceSource::Builtin);
+    assert(first.identity.vid == 0x260D && second.identity.vid == 0x260D);
+    assert(first.percent == 80 && !first.charging && second.percent == 60 && second.charging);
+    assert(ctx.IsInstanceClaimed(first.identity.instance) && ctx.IsInstanceClaimed(second.identity.instance));
+    assert(ctx.IsClaimed(0x260D, 0x1074));
+    assert(sends == 2 && reads == 2);
+    PollDareu(ctx);
+    assert(sends == 2);  // both instances are already claimed
+
+    // Input and feature collections of different receivers are paired by device, not arbitrarily.
+    ctx = Context();
+    ctx.colls[0].path = DevicePath(true, 0x1074, L"1111");
+    ctx.colls[1].path = DevicePath(false, 0x1074, L"2222");
+    PollDareu(ctx);
+    assert(ctx.observations.empty() && ctx.claimed.empty() && opens == 0 && sends == 0);
 
     for (int invalid = 0; invalid < 11; invalid++) {
         ctx = Context();
@@ -205,7 +259,7 @@ int main() {
         if (invalid == 9) ctx.colls.pop_back();
         if (invalid == 10) ctx.colls[0].pid = ctx.colls[1].pid = 0x1091;
         PollDareu(ctx);
-        assert(ctx.out.empty() && ctx.claimed.empty() && opens == 0 && sends == 0);
+        assert(ctx.observations.empty() && ctx.claimed.empty() && opens == 0 && sends == 0);
     }
     puts("DAREU driver tests passed");
 }

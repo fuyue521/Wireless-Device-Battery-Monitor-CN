@@ -27,6 +27,17 @@ HidColl Collection(USHORT pid, const wchar_t* path, USHORT usage = 1, USHORT pag
     return c;
 }
 
+// Candidate vendor collections of one dongle: they differ only in "&colNN", so the driver groups
+// them as one physical device.
+HidColl DongleCollection(USHORT pid, USHORT usage, const wchar_t* col) {
+    HidColl c = Collection(pid, L"", usage);
+    wchar_t pidText[8];
+    swprintf(pidText, 8, L"%04x", pid);
+    c.path = std::wstring(L"\\\\?\\hid#vid_361d&pid_") + pidText + L"&mi_01&" + col +
+             L"#7&a1b2&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+    return c;
+}
+
 // Input report as Read() hands it over: [report id][2 + n][command][n][payload], zero-padded.
 std::vector<BYTE> Reply(BYTE id, BYTE command, std::vector<BYTE> payload) {
     std::vector<BYTE> r(64, 0);
@@ -53,6 +64,13 @@ PollContext Poll(std::vector<HidColl> colls, std::map<std::wstring, std::vector<
 
 // The only requests the driver may send: empty-payload GETs, zero-padded by Write().
 std::vector<BYTE> Get(BYTE id, BYTE command) { return { id, 2, (BYTE)(0x80 | command), 0 }; }
+
+void ExpectIdentity(const DeviceObservation& o, USHORT pid, const wchar_t* legacy, const std::wstring& instance) {
+    assert(o.identity.source == DeviceSource::Builtin);
+    assert(o.identity.vid == 0x361D && o.identity.pid == pid);
+    assert(o.identity.legacyKey == legacy);
+    assert(o.identity.instance == instance);
+}
 }  // namespace
 
 // Stand-ins for the HID transport. The production driver is linked unchanged.
@@ -110,31 +128,34 @@ int main() {
         Ulx(37, { 1 }),
     } } });
     assert(writes.size() == 2 && writes[0].second == Get(0x04, 21) && writes[1].second == Get(0x04, 96));
-    assert(ctx.out.size() == 1 && ctx.IsClaimed(0x361D, 0x0100));
-    const auto& s = ctx.out[0];
-    assert(s.percent == 50 && s.millivolts == 3880 && s.charging && !s.asleep && s.connected);
-    assert(s.name == L"Finalmouse UltralightX" && s.key == L"finalmouse:0100");
-    assert(s.kind == DeviceKind::Mouse && s.via == L"2.4 GHz receiver" && s.graceSec == 1800);
+    assert(ctx.out.empty() && ctx.observations.size() == 1 && ctx.IsClaimed(0x361D, 0x0100));
+    const auto& o = ctx.observations[0];
+    ExpectIdentity(o, 0x0100, L"finalmouse:0100", L"ulx");
+    assert(o.percent == 50 && o.millivolts == 3880 && o.charging && !o.asleep && o.connected);
+    assert(o.name == L"Finalmouse UltralightX" && o.kind == DeviceKind::Mouse && o.via == L"2.4 GHz receiver");
+    assert(o.graceSec == 1800 && o.detail.empty() && o.levelText.empty());
+    assert(ctx.IsInstanceClaimed(L"ulx"));
     int before = opens;
-    PollFinalmouse(ctx);  // claimed devices are not queried again
-    assert(opens == before && ctx.out.size() == 1);
+    PollFinalmouse(ctx);  // claimed instances are not queried again
+    assert(opens == before && ctx.observations.size() == 1);
 
     // Same calibration points as xpanel (and OpenMouse's tests); the charging state may come first.
     const int curve[][2] = { { 2950, 0 }, { 3000, 0 }, { 3640, 8 }, { 3880, 50 }, { 4276, 88 }, { 4380, 100 }, { 4450, 100 } };
     for (const auto& point : curve) {
-        ctx = Poll({ ulx }, { { L"ulx", { Ulx(37, { 0 }), Ulx(5, Millivolts(point[0])) } } });
-        assert(ctx.out.size() == 1 && ctx.out[0].percent == point[1] && !ctx.out[0].charging);
+        auto c = Poll({ ulx }, { { L"ulx", { Ulx(37, { 0 }), Ulx(5, Millivolts(point[0])) } } });
+        assert(c.observations.size() == 1 && c.observations[0].percent == point[1] && !c.observations[0].charging);
     }
     // A level without a charging report is still shown (the driver waits briefly, then gives up).
     ctx = Poll({ ulx }, { { L"ulx", { Ulx(5, Millivolts(4170)) } } });
-    assert(ctx.out.size() == 1 && ctx.out[0].percent == 75 && !ctx.out[0].charging);
+    assert(ctx.observations.size() == 1 && ctx.observations[0].percent == 75 && !ctx.observations[0].charging);
     // A state of charge (38) wins over the voltage curve when the dongle sends one.
     ctx = Poll({ ulx }, { { L"ulx", { Ulx(5, Millivolts(3880)), Ulx(38, { 64, 0x2C, 0x0F }), Ulx(37, { 0 }) } } });
-    assert(ctx.out.size() == 1 && ctx.out[0].percent == 64 && ctx.out[0].millivolts == 3884);
+    assert(ctx.observations.size() == 1 && ctx.observations[0].percent == 64 && ctx.observations[0].millivolts == 3884);
 
     // Link down (36 = 0) and no level: the mouse is asleep or off; keep the last value.
     ctx = Poll({ ulx }, { { L"ulx", { Ulx(36, { 0 }), Ulx(5, Millivolts(0)) } } });
-    assert(ctx.out.size() == 1 && ctx.out[0].asleep && ctx.out[0].percent == -1 && ctx.out[0].millivolts == 0);
+    assert(ctx.observations.size() == 1 && ctx.observations[0].asleep && ctx.observations[0].percent == -1 &&
+           ctx.observations[0].millivolts == 0);
     assert(ctx.IsClaimed(0x361D, 0x0100));
     // Link up but no level, malformed or out-of-range frames, or silence: nothing is reported or claimed.
     for (auto burst : std::vector<std::vector<std::vector<BYTE>>>{
@@ -146,12 +167,12 @@ int main() {
              { Reply(0x05, 5, {}) },                         // empty payload
              {} }) {
         ctx = Poll({ ulx }, { { L"ulx", burst } });
-        assert(ctx.out.empty() && ctx.claimed.empty());
+        assert(ctx.observations.empty() && ctx.claimed.empty());
     }
     std::vector<BYTE> truncated = Ulx(5, Millivolts(3880));
     truncated[1] = 3;  // inner length too short for the 2-byte payload
     ctx = Poll({ ulx }, { { L"ulx", { truncated } } });
-    assert(ctx.out.empty());
+    assert(ctx.observations.empty());
 
     // SLX: first read is the profile roster (57), everything on output report 01, replies on 02.
     // The state of charge from 38 is used; a voltage alone does not end the wait early.
@@ -164,21 +185,45 @@ int main() {
         Slx(37, { 0 }),
     } } });
     assert(writes.size() == 2 && writes[0].second == Get(0x01, 57) && writes[1].second == Get(0x01, 96));
-    assert(ctx.out.size() == 1 && ctx.out[0].percent == 76 && ctx.out[0].millivolts == 0x0F44);
-    assert(ctx.out[0].name == L"Finalmouse Starlight X" && ctx.out[0].key == L"finalmouse:0300");
-    assert(!ctx.out[0].charging && ctx.IsClaimed(0x361D, 0x0300));
+    assert(ctx.observations.size() == 1 && ctx.observations[0].percent == 76 && ctx.observations[0].millivolts == 0x0F44);
+    ExpectIdentity(ctx.observations[0], 0x0300, L"finalmouse:0300", L"slx");
+    assert(ctx.observations[0].name == L"Finalmouse Starlight X");
+    assert(!ctx.observations[0].charging && ctx.IsClaimed(0x361D, 0x0300));
     // Voltage only: fall back to xpanel's curve once the burst is over.
     ctx = Poll({ Collection(0x0301, L"slx2", 1) }, { { L"slx2", { Slx(37, { 1 }), Slx(5, Millivolts(4276)) } } });
-    assert(ctx.out.size() == 1 && ctx.out[0].percent == 88 && ctx.out[0].charging && ctx.out[0].key == L"finalmouse:0301");
+    assert(ctx.observations.size() == 1 && ctx.observations[0].percent == 88 && ctx.observations[0].charging);
+    ExpectIdentity(ctx.observations[0], 0x0301, L"finalmouse:0301", L"slx2");
 
     // SLX: the usage is not pinned down. Usage 1 is tried first; a collection that rejects
     // output report 01 or stays silent is skipped and the next one is used.
-    rejectWrites = { L"slx-a" };
-    ctx = Poll({ Collection(0x0300, L"slx-b", 2), Collection(0x0300, L"slx-c", 3), Collection(0x0300, L"slx-a", 1) },
-               { { L"slx-c", { Slx(38, { 40, 0, 0 }) } } });
-    assert(writes.size() == 1 + 2 + 2 && writes[0].first == L"slx-a" && writes[1].first == L"slx-b");
-    assert(ctx.out.size() == 1 && ctx.out[0].percent == 40 && ctx.out[0].millivolts == 0);
+    auto slxCol1 = DongleCollection(0x0300, 1, L"col01");
+    auto slxCol2 = DongleCollection(0x0300, 2, L"col02");
+    auto slxCol3 = DongleCollection(0x0300, 3, L"col03");
+    rejectWrites = { slxCol1.path };
+    ctx = Poll({ slxCol2, slxCol3, slxCol1 }, { { slxCol3.path, { Slx(38, { 40, 0, 0 }) } } });
+    assert(writes.size() == 1 + 2 + 2 && writes[0].first == slxCol1.path && writes[1].first == slxCol2.path);
+    assert(ctx.observations.size() == 1 && ctx.observations[0].percent == 40 && ctx.observations[0].millivolts == 0);
+    assert(ctx.observations[0].identity.instance.find(L"7&a1b2") != std::wstring::npos);
     rejectWrites.clear();
+
+    // Two dongles of the same model are each polled and reported with their own instance hint; the
+    // legacy key stays the model key on both.
+    auto ulxA = Collection(0x0100, L"ulx-a");
+    auto ulxB = Collection(0x0100, L"ulx-b");
+    ctx = Poll({ ulxA, ulxB }, {
+        { L"ulx-a", { Ulx(5, Millivolts(3880)), Ulx(37, { 1 }) } },
+        { L"ulx-b", { Ulx(5, Millivolts(4170)), Ulx(37, { 0 }) } },
+    });
+    assert(ctx.observations.size() == 2);
+    ExpectIdentity(ctx.observations[0], 0x0100, L"finalmouse:0100", L"ulx-a");
+    ExpectIdentity(ctx.observations[1], 0x0100, L"finalmouse:0100", L"ulx-b");
+    assert(ctx.observations[0].identity.instance != ctx.observations[1].identity.instance);
+    assert(ctx.observations[0].percent == 50 && ctx.observations[0].charging);
+    assert(ctx.observations[1].percent == 75 && !ctx.observations[1].charging);
+    assert(ctx.observations[0].name == L"Finalmouse UltralightX" && ctx.observations[1].name == L"Finalmouse UltralightX");
+    assert(ctx.observations[0].graceSec == 1800 && ctx.observations[1].graceSec == 1800);
+    assert(ctx.IsInstanceClaimed(L"ulx-a") && ctx.IsInstanceClaimed(L"ulx-b"));
+    assert(ctx.IsClaimed(0x361D, 0x0100));
 
     // Only the known dongles and their vendor collection are touched: not other vendors, the mice on
     // their cable, the ULX dongle's other collections, or another usage page.
@@ -191,7 +236,7 @@ int main() {
     auto noOutput = Collection(0x0100, L"no-output");
     noOutput.caps.OutputReportByteLength = 0;
     ctx = Poll({ otherVendor, noOutput }, {});
-    assert(opens == before && writes.empty() && ctx.out.empty());
+    assert(opens == before && writes.empty() && ctx.observations.empty());
 
     puts("Finalmouse driver tests passed");
 }
