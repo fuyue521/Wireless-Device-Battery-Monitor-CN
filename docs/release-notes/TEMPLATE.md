@@ -49,4 +49,4 @@
 
 ---
 
-原项目 **Wireless Battery** 由 krisgfx（[@krisgfx9](https://github.com/krisgfx9)）编写，本项目是其简体中文本地化分支，按 GNU GPLv3 发布；原作者与上游贡献者见 [CONTRIBUTORS.md](https://github.com/fuyue521/Wireless-Device-Battery-Monitor-CN/blob/main/CONTRIBUTORS.md)。上游仓库已不可访问，历史保存在本仓库与 `upstream-final` 标签中。
+原项目 **Wireless Battery** 由 krisgfx（[@krisgfx9](https://github.com/krisgfx9)）编写，本项目是其简体中文本地化分支，按 GNU GPLv3 发布；原作者与上游贡献者见 [CONTRIBUTORS.md](https://github.com/fuyue521/Wireless-Device-Battery-Monitor-CN/blob/main/CONTRIBUTORS.md)。上游仓库已恢复更新，本分支基于旧基线 `958a60a` 独立维护。
