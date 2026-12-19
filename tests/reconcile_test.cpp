@@ -418,6 +418,42 @@ int main() {
                "stale HeadsetControl residual is removed when Bluetooth reports the same headset online");
     }
 
+    // Persistent identity: a stable instance suffix separates two devices of one model, while a
+    // single-instance device keeps its existing key. The old per-model key stays a settings alias.
+    {
+        auto a = Structured(DeviceSource::Builtin, 0x1234, 0x5678, L"", L"instance-a", L"Mouse", 50);
+        a.identity.legacyKey = L"vendor:mouse";
+        auto b = Structured(DeviceSource::Builtin, 0x1234, 0x5678, L"", L"instance-b", L"Mouse", 60);
+        b.identity.legacyKey = L"vendor:mouse";
+        Reconciler rec;
+        auto r = rec.Reconcile({ a, b }, 1000);
+        Expect(r.snapshots.size() == 2, "two instances with one legacy hint stay two devices");
+        if (r.snapshots.size() == 2) {
+            Expect(r.snapshots[0].identity.key != r.snapshots[1].identity.key,
+                   "instances get distinct persistent keys");
+            Expect(r.snapshots[0].identity.key.rfind(L"vendor:mouse:", 0) == 0 &&
+                       r.snapshots[1].identity.key.rfind(L"vendor:mouse:", 0) == 0,
+                   "instance keys keep the old key as a readable prefix");
+            Expect(r.snapshots[0].identity.legacyKey == L"vendor:mouse" &&
+                       r.snapshots[1].identity.legacyKey == L"vendor:mouse",
+                   "the old model key is carried as an alias");
+            Expect(IdentityMatchesKey(r.snapshots[0].identity, L"vendor:mouse") &&
+                       IdentityMatchesKey(r.snapshots[1].identity, L"vendor:mouse"),
+                   "old per-model settings key matches every instance");
+            Expect(IdentityMatchesKey(r.snapshots[0].identity, r.snapshots[0].identity.key) &&
+                       !IdentityMatchesKey(r.snapshots[0].identity, r.snapshots[1].identity.key),
+                   "a new per-instance key matches only its own device");
+        }
+
+        auto single = Structured(DeviceSource::Builtin, 0x1234, 0x5678, L"", L"", L"Mouse", 50);
+        single.identity.legacyKey = L"vendor:single";
+        auto one = ReconcileOnce({ single }, 1000);
+        Expect(one.snapshots.size() == 1 && one.snapshots[0].identity.key == L"vendor:single",
+               "a single-instance device keeps its existing serialized key");
+        Expect(one.snapshots.size() == 1 && IdentityMatchesKey(one.snapshots[0].identity, L"vendor:single"),
+               "single-instance old settings key still matches");
+    }
+
     if (failures) {
         printf("reconcile_test: %d failure(s)\n", failures);
         return 1;

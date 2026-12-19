@@ -21,24 +21,28 @@ static void Expect(const wchar_t* key, const wchar_t* name, unsigned short vid, 
 
 int main() {
     using K = DeviceKind;
-    // Driver keys.
-    Expect(L"razer:00b7", L"Razer DeathAdder V3 Pro", 0x1532, K::Mouse, Accent::Razer);
-    Expect(L"blackshark:0001", L"BlackShark V2 Pro", 0, K::Headset, Accent::Razer);
-    Expect(L"logi:4099", L"G502 X PLUS", 0x046D, K::Mouse, Accent::Logitech);
-    Expect(L"steelseries:12e0", L"Arctis Nova 7", 0, K::Headset, Accent::SteelSeries);
-    Expect(L"corsair:0a6b", L"HS80 RGB Wireless", 0, K::Headset, Accent::Corsair);
-    Expect(L"hyperx:1718", L"Cloud II Wireless", 0, K::Headset, Accent::HyperX);
-    Expect(L"rog:1a85", L"Azoth", 0, K::Keyboard, Accent::Rog);
-    Expect(L"zowie:0001", L"EC2-CW", 0, K::Mouse, Accent::Zowie);
-    Expect(L"ps:0ce6", L"DualSense", 0, K::Gamepad, Accent::PlayStation);
-    Expect(L"inzone:0001", L"INZONE H9", 0, K::Headset, Accent::PlayStation);
-    Expect(L"xinput:0:1", L"Xbox controller 1", 0, K::Gamepad, Accent::Xbox);
-    Expect(L"galaxybuds:x", L"Buds3 Pro", 0, K::Headset, Accent::Galaxy);
-    Expect(L"airpods:x", L"Pods", 0, K::Headset, Accent::Apple);
-    Expect(L"jabra:x", L"Evolve2 65", 0, K::Headset, Accent::Jabra);
-    Expect(L"jbl:x", L"Quantum 910", 0, K::Headset, Accent::Jbl);
-    Expect(L"coolermaster:x", L"MM712", 0, K::Mouse, Accent::CoolerMaster);
-    Expect(L"steam:x", L"Controller", 0, K::Gamepad, Accent::Steam);
+    // Real device names / vendor ids: brands must come from VID or name, not the driver key.
+    Expect(L"arbitrary", L"Razer DeathAdder V3 Pro", 0x1532, K::Mouse, Accent::Razer);
+    Expect(L"arbitrary", L"Razer BlackShark V2 Pro", 0, K::Headset, Accent::Razer);
+    Expect(L"arbitrary", L"G502 X PLUS", 0x046D, K::Mouse, Accent::Logitech);
+    Expect(L"arbitrary", L"SteelSeries Arctis Nova 7", 0, K::Headset, Accent::SteelSeries);
+    Expect(L"arbitrary", L"Corsair HS80 RGB Wireless", 0, K::Headset, Accent::Corsair);
+    Expect(L"arbitrary", L"HyperX Cloud II Wireless", 0, K::Headset, Accent::HyperX);
+    Expect(L"arbitrary", L"ROG Azoth", 0, K::Keyboard, Accent::Rog);
+    Expect(L"arbitrary", L"ZOWIE EC2-CW", 0, K::Mouse, Accent::Zowie);
+    Expect(L"arbitrary", L"DualSense", 0x054C, K::Gamepad, Accent::PlayStation);
+    Expect(L"arbitrary", L"Sony INZONE H9", 0, K::Headset, Accent::PlayStation);
+    Expect(L"arbitrary", L"Xbox controller 1", 0, K::Gamepad, Accent::Xbox);
+    Expect(L"arbitrary", L"Galaxy Buds3 Pro", 0, K::Headset, Accent::Galaxy);
+    Expect(L"arbitrary", L"AirPods Pro", 0, K::Headset, Accent::Apple);
+    Expect(L"arbitrary", L"Jabra Evolve2 65", 0, K::Headset, Accent::Jabra);
+    Expect(L"arbitrary", L"JBL Quantum 910", 0, K::Headset, Accent::Jbl);
+    Expect(L"arbitrary", L"Cooler Master MM712", 0, K::Mouse, Accent::CoolerMaster);
+    Expect(L"arbitrary", L"Steam Controller", 0, K::Gamepad, Accent::Steam);
+    // Old driver keys must not decide the brand after the identity split.
+    Expect(L"razer:00b7", L"Generic Mouse", 0, K::Mouse, Accent::None);
+    Expect(L"steelseries:12e0", L"Generic Headset", 0, K::Headset, Accent::None);
+    Expect(L"logi:4099", L"Generic Mouse", 0, K::Mouse, Accent::None);
     // Vendor ids (HeadsetControl and plain Bluetooth / HID devices).
     Expect(L"hsc:1038:12e0", L"Arctis Nova 7", 0x1038, K::Headset, Accent::SteelSeries);
     Expect(L"hsc:1b1c:0a6b", L"Void Wireless", 0x1B1C, K::Headset, Accent::Corsair);

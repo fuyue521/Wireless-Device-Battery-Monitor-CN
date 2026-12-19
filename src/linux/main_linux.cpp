@@ -192,7 +192,8 @@ std::wstring StatusText(const DeviceSnapshot& snapshot) {
 
 bool IsVisible(const DeviceSnapshot& snapshot) {
     const auto& s = snapshot.status;
-    if (g.hidden.count(snapshot.identity.key)) return false;
+    for (const auto& key : g.hidden)
+        if (IdentityMatchesKey(snapshot.identity, key)) return false;
     if (g.hideLastKnown && (s.asleep || (s.percent < 0))) return false;
     return true;
 }
@@ -585,8 +586,21 @@ void OnDevice(GSimpleAction*, GVariant*, gpointer data) {
         return ka != kb ? ka < kb : a->status.name < b->status.name;
     });
     if (index >= list.size()) return;
-    auto key = list[index]->identity.key;
-    if (!g.hidden.erase(key)) g.hidden.insert(key);
+    const DeviceSnapshot* snapshot = list[index];
+    const auto key = snapshot->identity.key;
+    bool hidden = false;
+    for (const auto& k : g.hidden)
+        if (IdentityMatchesKey(snapshot->identity, k)) hidden = true;
+    if (hidden) {
+        for (auto it = g.hidden.begin(); it != g.hidden.end();) {
+            if (IdentityMatchesKey(snapshot->identity, *it))
+                it = g.hidden.erase(it);
+            else
+                ++it;
+        }
+    } else {
+        g.hidden.insert(key);
+    }
     SaveSettings();
     RecomputePresentation();
 }
