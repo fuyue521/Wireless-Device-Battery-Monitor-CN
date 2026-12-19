@@ -49,6 +49,14 @@ if [ -n "$tracked" ]; then
   exit 1
 fi
 
+# Local agent-only notes/skills stay on the machine; they must not be published.
+tracked_local=$(git ls-files -- '.dsh' '.dsh/**' '.AGENT' '.claude' '.claude/**' 'CLAUDE.md' | head -n 20)
+if [ -n "$tracked_local" ]; then
+  echo "error: local agent-only files must stay untracked/unpublished:" >&2
+  printf '%s\n' "$tracked_local" >&2
+  exit 1
+fi
+
 # Every makensis invocation pins UTF-8 explicitly; the .nsi must not depend on a BOM.
 makensis_calls=$(
   {
