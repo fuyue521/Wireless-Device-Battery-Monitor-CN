@@ -21,6 +21,7 @@ void PollSprime(PollContext& ctx) {
         for (const HidColl* c : ctx.Find(vid, pid, [](const HidColl& c) {
                  return c.page() == 0xFFA0 && c.usage() == 1 && c.featLen() >= 32;
              })) {
+            if (ctx.IsInstanceClaimed(*c)) continue;
             HidDev d;
             if (!d.OpenFeatureOnly(*c)) continue;
             std::vector<BYTE> req(32, 0);
@@ -28,7 +29,15 @@ void PollSprime(PollContext& ctx) {
             req[1] = 0x15;  // status query
             req[4] = 0x01;
             bool cable = IsCable(pid);
-            DeviceStatus s;
+            DeviceObservation o;
+            o.identity.source = DeviceSource::Builtin;
+            o.identity.vid = vid;
+            o.identity.pid = pid;
+            o.identity.instance = c->path;
+            o.identity.legacyKey = L"sprime:" + Hex4(vid) + L":" + Hex4(pid);
+            o.name = L"Sprime PM1";
+            o.kind = DeviceKind::Mouse;
+            o.via = cable ? L"USB cable" : L"2.4 GHz receiver";
             bool answered = false;
             for (int attempt = 0; attempt < 4; ++attempt) {
                 if (attempt) Sleep(90);
@@ -38,18 +47,14 @@ void PollSprime(PollContext& ctx) {
                 if (!d.GetFeature(0x05, r) || r.size() < 13 || r[0] != 0x05 || r[1] != 0x15 || r[9] > 100) continue;
                 answered = true;
                 bool full = r[11] != 0;
-                s.connected = cable || r[12] != 0;  // receiver present, mouse off or out of range
-                s.percent = !s.connected ? -1 : full ? 100 : r[9];
-                s.charging = s.connected && r[10] != 0 && !full;
-                if (s.connected) break;
+                o.connected = cable || r[12] != 0;  // receiver present, mouse off or out of range
+                o.percent = !o.connected ? -1 : full ? 100 : r[9];
+                o.charging = o.connected && r[10] != 0 && !full;
+                if (o.connected) break;
             }
             if (!answered) continue;
-            s.key = L"sprime:" + Hex4(vid) + L":" + Hex4(pid);
-            s.name = L"Sprime PM1";
-            s.kind = DeviceKind::Mouse;
-            s.via = cable ? L"USB cable" : L"2.4 GHz receiver";
-            ctx.Add(s, vid, pid);
-            break;
+            ctx.Add(o, c->path);
+            ctx.Claim(vid, pid);
         }
     }
 }

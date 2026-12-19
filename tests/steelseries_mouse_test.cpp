@@ -76,8 +76,9 @@ int main() {
         for (const auto& sample : samples) {
             replyValue = sample.reply;
             auto ctx = Poll(model.pid);
-            CHECK(ctx.out.size() == 1 && ctx.IsClaimed(0x1038, model.pid));
-            const auto& status = ctx.out.front();
+            CHECK(ctx.out.empty());
+            CHECK(ctx.observations.size() == 1 && ctx.IsClaimed(0x1038, model.pid));
+            const auto& status = ctx.observations.front();
             if (status.percent != sample.percent || status.charging != sample.charging || status.connected != sample.connected) {
                 std::fprintf(stderr, "PID %04X reply %02X: got percent=%d charging=%d connected=%d; expected %d %d %d\n",
                              model.pid, sample.reply, status.percent, status.charging, status.connected,
@@ -86,17 +87,25 @@ int main() {
             }
             CHECK(status.kind == DeviceKind::Mouse);
             CHECK(status.via == (model.wired ? L"USB cable" : L"2.4 GHz receiver"));
+            CHECK(status.identity.source == DeviceSource::Builtin);
+            CHECK(status.identity.vid == 0x1038 && status.identity.pid == model.pid);
+            CHECK(status.identity.legacyKey == std::wstring(L"steelseries:") + Hex4(model.pid));
+            CHECK(status.identity.container.empty() && status.identity.instance.empty());
+            CHECK(status.graceSec == 0);
         }
     }
 
     expectedCommand = 0xD2;
     writeOk = false;
-    CHECK(Poll(0x1838).out.empty());
+    {
+        auto ctx = Poll(0x1838);
+        CHECK(ctx.observations.empty() && ctx.out.empty());
+    }
     writeOk = true;
     for (int size : { 0, 1 }) {
         replySize = size;
         auto ctx = Poll(0x1838);
-        CHECK(ctx.out.empty() && ctx.claimed.empty());
+        CHECK(ctx.observations.empty() && ctx.out.empty() && ctx.claimed.empty());
     }
     std::puts("SteelSeries mouse tests passed (eight models, USB/wireless, battery bounds, charging, offline, I/O failures).");
 }

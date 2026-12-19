@@ -20,9 +20,11 @@ bool IsCable(USHORT pid) { return pid == 0x00A5 || pid == 0x00E5; }
 
 bool PollMg6(PollContext& ctx, USHORT vid, USHORT pid) {
     const USHORT page = IsCable(pid) ? 0xFFF2 : 0xFF00;
+    bool any = false;
     for (const HidColl* c : ctx.Find(vid, pid, [page](const HidColl& c) {
              return c.page() == page && c.usage() == 1 && c.outLen() == 65 && c.inLen() == 65;
          })) {
+        if (ctx.IsInstanceClaimed(*c)) continue;
         HidDev d;
         if (!d.Open(*c)) continue;
         bool answered = false, online = false;
@@ -51,22 +53,27 @@ bool PollMg6(PollContext& ctx, USHORT vid, USHORT pid) {
             }
         }
         if (!answered) continue;
-        DeviceStatus s;
-        s.key = L"rk:" + Hex4(vid) + L":" + Hex4(pid);
-        s.name = L"RK MG6 Pro";
-        s.kind = DeviceKind::Mouse;
-        s.via = IsCable(pid) ? L"USB cable" : L"2.4 GHz receiver";
+        DeviceObservation o;
+        o.identity.source = DeviceSource::Builtin;
+        o.identity.vid = vid;
+        o.identity.pid = pid;
+        o.identity.instance = c->path;
+        o.identity.legacyKey = L"rk:" + Hex4(vid) + L":" + Hex4(pid);
+        o.name = L"RK MG6 Pro";
+        o.kind = DeviceKind::Mouse;
+        o.via = IsCable(pid) ? L"USB cable" : L"2.4 GHz receiver";
         if (online) {
-            s.percent = percent;
-            if (mv >= 3000 && mv <= 4500) s.millivolts = mv;
-            s.charging = plugged || IsCable(pid);
+            o.percent = percent;
+            if (mv >= 3000 && mv <= 4500) o.millivolts = mv;
+            o.charging = plugged || IsCable(pid);
         } else {
-            s.asleep = true;  // receiver answered, mouse did not: asleep or off, keep the last value
+            o.asleep = true;  // receiver answered, mouse did not: asleep or off, keep the last value
         }
-        ctx.Add(s, vid, pid);
-        return true;
+        ctx.Add(o, c->path);
+        ctx.Claim(vid, pid);
+        any = true;
     }
-    return false;
+    return any;
 }
 
 }  // namespace

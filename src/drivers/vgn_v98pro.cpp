@@ -63,6 +63,8 @@ bool QueryBattery(const HidColl& c, int& percent, bool& charging, bool& asleep) 
 }  // namespace
 
 void PollVgnV98Pro(PollContext& ctx) {
+    // Single-instance per model: cable and 2.4 GHz dongle are two links of one keyboard and the
+    // protocol exposes no per-device id, so no instance hint is set.
     // Check wired PIDs before 2.4 GHz dongle PIDs so cable wins when both are connected.
     for (USHORT pid : { (USHORT)0x200B, (USHORT)0x200C, (USHORT)0x2A03, (USHORT)0x2A04 }) {
         if (ctx.IsClaimed(kVid, pid)) continue;
@@ -74,19 +76,23 @@ void PollVgnV98Pro(PollContext& ctx) {
             bool asleep = false;
             bool ok = QueryBattery(*c, percent, charging, asleep);
 
-            DeviceStatus s;
-            s.key = L"vgn_v98prov4:391D";
-            s.name = L"VGN V98Pro V4";
-            s.kind = DeviceKind::Keyboard;
-            s.via = IsCable(pid) ? L"USB cable" : L"2.4 GHz receiver";
-            s.graceSec = 1800;
+            DeviceObservation o;
+            o.identity.source = DeviceSource::Builtin;
+            o.identity.vid = kVid;
+            o.identity.pid = pid;
+            o.identity.legacyKey = L"vgn_v98prov4:391D";
+            o.name = L"VGN V98Pro V4";
+            o.kind = DeviceKind::Keyboard;
+            o.via = IsCable(pid) ? L"USB cable" : L"2.4 GHz receiver";
+            o.graceSec = 1800;
             if (ok) {
-                s.percent = percent;
-                s.charging = charging;
+                o.percent = percent;
+                o.charging = charging;
             } else {
-                s.asleep = true;
+                o.asleep = true;
             }
-            ctx.Add(s, kVid, pid);
+            ctx.Add(o);
+            ctx.Claim(kVid, pid);
             if (IsCable(pid)) {
                 ctx.Claim(kVid, 0x2A03);
                 ctx.Claim(kVid, 0x2A04);

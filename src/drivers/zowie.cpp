@@ -63,19 +63,23 @@ bool PollCw(PollContext& ctx, USHORT pid) {
         if (d.Read(r, 1000) < 3) continue;
         int mv = r[0] | (r[1] << 8);
         if (mv != 0 && (mv < 3000 || mv > 4500)) continue;  // not a battery reply
-        DeviceStatus s;
-        s.key = L"zowie:" + Hex4(pid);
-        s.name = L"ZOWIE EC-CW";
-        s.kind = DeviceKind::Mouse;
-        s.via = pid == 0x8005 ? L"USB cable" : L"2.4 GHz receiver";
-        s.charging = pid == 0x8005;
+        DeviceObservation o;
+        o.identity.source = DeviceSource::Builtin;
+        o.identity.vid = 0x04A5;
+        o.identity.pid = pid;
+        o.identity.legacyKey = L"zowie:" + Hex4(pid);
+        o.name = L"ZOWIE EC-CW";
+        o.kind = DeviceKind::Mouse;
+        o.via = pid == 0x8005 ? L"USB cable" : L"2.4 GHz receiver";
+        o.charging = pid == 0x8005;
         if (mv == 0) {
-            s.connected = false;
+            o.connected = false;
         } else {
-            s.millivolts = mv;
-            s.percent = (r[2] >= 1 && r[2] <= 100) ? r[2] : ZowiePercent(mv);
+            o.millivolts = mv;
+            o.percent = (r[2] >= 1 && r[2] <= 100) ? r[2] : ZowiePercent(mv);
         }
-        ctx.Add(s, 0x04A5, pid);
+        ctx.Add(o);
+        ctx.Claim(0x04A5, pid);
         return true;
     }
     return false;
@@ -100,27 +104,33 @@ bool PollDw(PollContext& ctx, USHORT pid) {
     if (!ok || r[1] == 0xE6 || r[4] != 0xC8) return false;
     int mv = (r[1] * 256 + r[2]) * 10;
     bool cable = pid != 0x800A && pid != 0x8008;  // 800A: DW receiver, 8008: U2 receiver
-    DeviceStatus s;
-    s.key = L"zowie:" + Hex4(pid);
-    s.name = HidProduct(*cmd[0]);
-    if (pid == 0x8008) s.name = L"ZOWIE U2";  // its receiver only reports "BenQ ZOWIE Gaming Mouse"
-    else if (s.name.empty() || s.name.find(L"Receiver") != std::wstring::npos) s.name = L"ZOWIE DW mouse";
-    s.kind = DeviceKind::Mouse;
-    s.via = cable ? L"USB cable" : L"2.4 GHz receiver";
+    DeviceObservation o;
+    o.identity.source = DeviceSource::Builtin;
+    o.identity.vid = 0x04A5;
+    o.identity.pid = pid;
+    o.identity.legacyKey = L"zowie:" + Hex4(pid);
+    o.name = HidProduct(*cmd[0]);
+    if (pid == 0x8008) o.name = L"ZOWIE U2";  // its receiver only reports "BenQ ZOWIE Gaming Mouse"
+    else if (o.name.empty() || o.name.find(L"Receiver") != std::wstring::npos) o.name = L"ZOWIE DW mouse";
+    o.kind = DeviceKind::Mouse;
+    o.via = cable ? L"USB cable" : L"2.4 GHz receiver";
     if (mv == 0) {
-        s.connected = false;
+        o.connected = false;
     } else {
-        s.millivolts = mv;
-        s.percent = ZowiePercent(mv);
-        s.charging = cable || g_trend[pid].Update(mv);
+        o.millivolts = mv;
+        o.percent = ZowiePercent(mv);
+        o.charging = cable || g_trend[pid].Update(mv);
     }
-    ctx.Add(s, 0x04A5, pid);
+    ctx.Add(o);
+    ctx.Claim(0x04A5, pid);
     return true;
 }
 
 }  // namespace
 
 void PollZowie(PollContext& ctx) {
+    // Single-instance per model: EC-CW can expose several vendor collections and DW/U2 split the
+    // command and reply over two; neither protocol exposes a per-device id.
     for (auto [vid, pid] : ctx.Products(0x04A5)) {
         if (pid == 0x8005 || pid == 0x8006) PollCw(ctx, pid);
         else PollDw(ctx, pid);  // only acts on devices with the DW command/reply collections

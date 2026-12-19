@@ -89,6 +89,8 @@ void PollSemico(PollContext& ctx) {
         return (a.second == kPidDongle) > (b.second == kPidDongle);
     });
 
+    // Single-instance per model: the dongle and USB cable are two links of one keyboard and the
+    // reply carries no per-device id, so identical keyboards cannot be told apart.
     bool foundOnline = false;
     std::vector<USHORT> answeredOffline;
 
@@ -106,14 +108,18 @@ void PollSemico(PollContext& ctx) {
                 answeredOffline.push_back(pid);
                 break;
             }
-            DeviceStatus s;
-            s.key = L"semico:1A2C";
-            s.name = KeyboardName(*c, knownCablePid);
-            s.kind = DeviceKind::Keyboard;
-            s.via = IsCablePid(pid) ? L"USB cable" : L"2.4 GHz receiver";
-            s.percent = q.percent;
-            s.graceSec = 1800;  // keep last reading dimmed if the keyboard sleeps
-            ctx.Add(s, vid, pid);
+            DeviceObservation o;
+            o.identity.source = DeviceSource::Builtin;
+            o.identity.vid = vid;
+            o.identity.pid = pid;
+            o.identity.legacyKey = L"semico:1A2C";
+            o.name = KeyboardName(*c, knownCablePid);
+            o.kind = DeviceKind::Keyboard;
+            o.via = IsCablePid(pid) ? L"USB cable" : L"2.4 GHz receiver";
+            o.percent = q.percent;
+            o.graceSec = 1800;  // keep last reading dimmed if the keyboard sleeps
+            ctx.Add(o);
+            ctx.Claim(vid, pid);
             foundOnline = true;
             break;
         }
@@ -125,13 +131,16 @@ void PollSemico(PollContext& ctx) {
         for (auto [vid, pid] : products)
             if (IsKnownPid(pid)) ctx.Claim(vid, pid);
     } else if (!answeredOffline.empty()) {
-        DeviceStatus s;
-        s.key = L"semico:1A2C";
-        s.name = knownCablePid ? KnownModelName(knownCablePid) : L"Wireless keyboard";
-        s.kind = DeviceKind::Keyboard;
-        s.via = L"2.4 GHz receiver";
-        s.connected = false;
-        ctx.out.push_back(s);
+        DeviceObservation o;
+        o.identity.source = DeviceSource::Builtin;
+        o.identity.vid = kVid;
+        o.identity.pid = answeredOffline.front();
+        o.identity.legacyKey = L"semico:1A2C";
+        o.name = knownCablePid ? KnownModelName(knownCablePid) : L"Wireless keyboard";
+        o.kind = DeviceKind::Keyboard;
+        o.via = L"2.4 GHz receiver";
+        o.connected = false;
+        ctx.Add(o);
         for (USHORT pid : answeredOffline) ctx.Claim(kVid, pid);
     }
 }

@@ -15,6 +15,7 @@ void PollSwitchPro(PollContext& ctx) {
     for (const HidColl* c : ctx.Find(vid, pid, [](const HidColl& c) {
              return c.page() == 0x01 && (c.usage() == 0x04 || c.usage() == 0x05) && c.inLen() >= 13;
          })) {
+        if (ctx.IsInstanceClaimed(*c)) continue;
         HidDev d;
         if (!d.OpenReadOnly(*c)) continue;
 
@@ -34,17 +35,22 @@ void PollSwitchPro(PollContext& ctx) {
                 pathHash ^= ch;
                 pathHash *= 16777619u;
             }
-            DeviceStatus s;
-            s.key = L"switchpro:" + std::to_wstring(pathHash);
-            s.name = HidProduct(*c);
-            if (s.name.empty()) s.name = L"Nintendo Switch Pro Controller";
-            s.kind = DeviceKind::Gamepad;
-            s.via = L"Switch mode";
-            s.percent = 25 * level;
-            s.levelText = levels[level];
-            s.charging = (report[2] & 0x10) != 0 && level < 4;
-            s.graceSec = 300;
-            ctx.Add(s, vid, pid);
+            DeviceObservation o;
+            o.identity.source = DeviceSource::Builtin;
+            o.identity.vid = vid;
+            o.identity.pid = pid;
+            o.identity.instance = c->path;
+            o.identity.legacyKey = L"switchpro:" + std::to_wstring(pathHash);
+            o.name = HidProduct(*c);
+            if (o.name.empty()) o.name = L"Nintendo Switch Pro Controller";
+            o.kind = DeviceKind::Gamepad;
+            o.via = L"Switch mode";
+            o.percent = 25 * level;
+            o.levelText = levels[level];
+            o.charging = (report[2] & 0x10) != 0 && level < 4;
+            o.graceSec = 300;
+            ctx.Add(o, c->path);
+            ctx.Claim(vid, pid);
             break;
         }
     }

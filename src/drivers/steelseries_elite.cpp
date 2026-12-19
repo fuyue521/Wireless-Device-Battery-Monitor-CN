@@ -19,6 +19,8 @@ constexpr USHORT kVid = 0x1038, kPid = 0x2244;
 }  // namespace
 
 void PollSteelSeriesElite(PollContext& ctx) {
+    // One base station: its interface-3 collections are parts of the same device and no per-device
+    // id is exposed, so the identity stays model-level without an instance hint.
     if (ctx.IsClaimed(kVid, kPid)) return;
     auto colls = ctx.Find(kVid, kPid, [](const HidColl& c) { return c.iface == 3 && (c.inLen() > 0 || c.outLen() > 0); });
     if (colls.empty()) return;
@@ -66,12 +68,16 @@ void PollSteelSeriesElite(PollContext& ctx) {
         if (power == 0x01) break;  // headset off
     }
     if (power == 0x01 || level < 0) return;
-    DeviceStatus s;
-    s.key = L"steelseries:2244";
-    s.name = L"SteelSeries Arctis Nova Elite";
-    s.kind = DeviceKind::Headset;
-    s.via = L"Base station";
-    s.percent = level;
-    s.charging = charging || power == 0x02;
-    ctx.Add(s, kVid, kPid);
+    DeviceObservation o;
+    o.identity.source = DeviceSource::Builtin;
+    o.identity.vid = kVid;
+    o.identity.pid = kPid;
+    o.identity.legacyKey = L"steelseries:2244";
+    o.name = L"SteelSeries Arctis Nova Elite";
+    o.kind = DeviceKind::Headset;
+    o.via = L"Base station";
+    o.percent = level;
+    o.charging = charging || power == 0x02;
+    ctx.Add(o);
+    ctx.Claim(kVid, kPid);
 }

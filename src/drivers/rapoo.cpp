@@ -101,6 +101,9 @@ bool ReadBattery(std::unique_ptr<HidDev>& slot, const HidColl& c, Rapoo::Battery
 
 void PollRapoo(PollContext& ctx) {
     std::set<std::wstring> present;
+    std::vector<DeviceObservation> found;
+    // Single-instance per model: the passive frame only carries the model mouse PID, so two
+    // identical mice cannot be told apart, and the cable/receiver links of one mouse merge below.
     for (auto [vid, pid] : ctx.Products(0x24AE)) {
         for (const HidColl* c : ctx.Find(vid, pid, [pid](const HidColl& c) {
                  // The other vendor collections are for configuration/firmware, not battery.
@@ -123,42 +126,46 @@ void PollRapoo(PollContext& ctx) {
 
             const Model* model = FindModel(battery.mousePid ? battery.mousePid : pid);
             USHORT identity = model ? model->cable : (battery.mousePid ? battery.mousePid : pid);
-            DeviceStatus s;
-            s.key = L"rapoo:" + Hex4(identity);
-            s.name = model ? model->name : HidProduct(*c);
-            if (s.name.empty() || s.name == L"Rapoo Gaming Device") s.name = L"Rapoo wireless mouse";
-            s.kind = DeviceKind::Mouse;
+            DeviceObservation o;
+            o.identity.source = DeviceSource::Builtin;
+            o.identity.vid = vid;
+            o.identity.pid = identity;
+            o.identity.legacyKey = L"rapoo:" + Hex4(identity);
+            o.name = model ? model->name : HidProduct(*c);
+            if (o.name.empty() || o.name == L"Rapoo Gaming Device") o.name = L"Rapoo wireless mouse";
+            o.kind = DeviceKind::Mouse;
             if (battery.connection == Rapoo::Connection::Cable ||
                 (battery.connection == Rapoo::Connection::Unknown && model && pid == model->cable))
-                s.via = L"USB cable";
+                o.via = L"USB cable";
             else if (battery.connection == Rapoo::Connection::Bluetooth)
-                s.via = L"Bluetooth";
+                o.via = L"Bluetooth";
             else
-                s.via = L"2.4 GHz receiver";
-            s.percent = battery.percent;
-            s.charging = battery.charging;
-            s.graceSec = 1800;  // existing UI keeps the last reading, dimmed, while the mouse sleeps
+                o.via = L"2.4 GHz receiver";
+            o.percent = battery.percent;
+            o.charging = battery.charging;
+            o.graceSec = 1800;  // existing UI keeps the last reading, dimmed, while the mouse sleeps
 
             // A charging mouse can report through both cable and receiver. Keep a single entry,
             // preferring the cable's state but keeping any available percentage. Claim both
             // products before generic fallbacks.
-            auto existing = std::find_if(ctx.out.begin(), ctx.out.end(), [&](const DeviceStatus& other) {
-                return other.key == s.key;
+            ctx.Claim(vid, pid);
+            auto existing = std::find_if(found.begin(), found.end(), [&](const DeviceObservation& other) {
+                return other.identity.legacyKey == o.identity.legacyKey;
             });
-            if (existing == ctx.out.end()) ctx.Add(s, vid, pid);
+            if (existing == found.end()) found.push_back(o);
             else {
-                if (s.via == L"USB cable") {
+                if (o.via == L"USB cable") {
                     int receiverPercent = existing->percent;
-                    *existing = s;
+                    *existing = o;
                     if (existing->percent < 0) existing->percent = receiverPercent;
-                } else if (existing->percent < 0 && s.percent >= 0) {
-                    existing->percent = s.percent;
+                } else if (existing->percent < 0 && o.percent >= 0) {
+                    existing->percent = o.percent;
                 }
-                ctx.Claim(vid, pid);
             }
             break;
         }
     }
+    for (const auto& o : found) ctx.Add(o);
     for (auto it = g_rapoo.begin(); it != g_rapoo.end();)
         it = present.count(it->first) ? std::next(it) : g_rapoo.erase(it);
 }
