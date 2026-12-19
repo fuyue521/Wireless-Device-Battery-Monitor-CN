@@ -162,7 +162,7 @@ build.bat
 
 ```bash
 make          # 编译
-make test     # 编译并运行 29 个单元测试（协议字节解析、任务栏定位等）
+make test     # 编译并运行 31 个单元测试（协议字节解析、任务栏定位等）
 make clean
 ```
 
@@ -187,7 +187,7 @@ GitHub Actions 承担全部构建与打包，本地只需要工具链用来验�
 
 | 工作流 | 触发 | 做什么 |
 | --- | --- | --- |
-| `ci.yml` | push 到 main、PR、手动 | 秒级静态检查 + Windows 上编译、跑 29 个单元测试、`--list` 冒烟 |
+| `ci.yml` | push 到 main、PR、手动 | 秒级静态检查 + Windows 上编译、跑 31 个单元测试、`--list` 冒烟 |
 | `release.yml` | 推送 `v*` 标签、手动试跑 | 校验 tag、版本号与发布说明 → 编译 → 测试 → NSIS 安装包 + 便携 zip + 对应源码 → `SHA256SUMS.txt` → 发布 Release |
 | `pr-safety.yml` | 外部 PR | 扫描网络访问、启动程序、写文件等危险改动，结果只作提示，不阻断合并 |
 
@@ -220,7 +220,7 @@ Wireless-Device-Battery-Monitor-CN/
 │  └─ drivers/          70+ 个厂商驱动（只读电量协议）
 ├─ lang/                13 种语言词条（zh-CN.txt 为中文）
 ├─ res/                 图标、清单、版本资源
-├─ tests/               29 个单元测试
+├─ tests/               31 个单元测试
 ├─ installer/           NSIS 安装脚本 + 构建脚本 + 第三方声明
 ├─ docs/                截图与协议笔记
 ├─ linux/              实验性 Linux 版（GTK4 托盘）

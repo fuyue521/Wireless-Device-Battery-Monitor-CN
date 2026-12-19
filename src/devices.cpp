@@ -7,6 +7,7 @@
 #include <cwchar>
 
 #include "drivers/drivers.h"
+#include "legacy_observations.h"
 #include "report.h"
 #include "hid.h"
 
@@ -35,9 +36,7 @@ std::vector<std::pair<USHORT, USHORT>> IgnoredDevices() {
     return out;
 }
 
-}  // namespace
-
-std::vector<DeviceStatus> PollAllDevices() {
+PollContext StartPoll() {
     PollContext ctx;
     ctx.colls = EnumHid();
     auto ignored = IgnoredDevices();
@@ -46,6 +45,10 @@ std::vector<DeviceStatus> PollAllDevices() {
                             return std::find(ignored.begin(), ignored.end(), std::make_pair(c.vid, c.pid)) != ignored.end();
                         }),
                         ctx.colls.end());
+    return ctx;
+}
+
+void PollEveryDriver(PollContext& ctx) {
     PollGlorious(ctx);
     PollAula(ctx);       // before Kysona, which shares the 3554 vendor id and would probe it first
     PollPmoWave75(ctx);  // 36B0:3002 PMOKEY WAVE 75 receiver, exact ids only
@@ -124,7 +127,25 @@ std::vector<DeviceStatus> PollAllDevices() {
     PollBluetooth(ctx);   // before the generic HID check: Windows' own level wins for the same device
     PollGenericHid(ctx);
     PollXInput(ctx);
+}
+
+}  // namespace
+
+std::vector<DeviceStatus> PollAllDevices() {
+    PollContext ctx = StartPoll();
+    PollEveryDriver(ctx);
     return ctx.out;
+}
+
+std::vector<DeviceObservation> PollAllObservations() {
+    PollContext ctx = StartPoll();
+    PollEveryDriver(ctx);
+    // Existing drivers still write DeviceStatus; the transition adapter wraps that output with
+    // the legacy key as an opaque hint. New-API observations are appended for drivers migrated
+    // in the follow-up batches.
+    std::vector<DeviceObservation> out = ObservationsFromLegacy(ctx.out);
+    out.insert(out.end(), ctx.observations.begin(), ctx.observations.end());
+    return out;
 }
 
 std::wstring DumpHidCollections() {

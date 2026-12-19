@@ -16,6 +16,7 @@
 #include "devices.h"
 #include "i18n.h"
 #include "labels.h"
+#include "reconcile.h"
 #include "report.h"
 #include "update.h"
 #include "widget.h"
@@ -1051,9 +1052,10 @@ int ListToConsole(bool dump) {
         }
         return saved ? 0 : 1;
     }
-    auto list = PollAllDevices();
-    if (list.empty()) write(L"No devices with battery info found.\n");
-    for (auto& s : list) {
+    auto result = ReconcileOnce(PollAllObservations(), 0);
+    if (result.snapshots.empty()) write(L"No devices with battery info found.\n");
+    for (const auto& snapshot : result.snapshots) {
+        const DeviceStatus& s = snapshot.status;
         Accent accent = BrandOf(s);
         std::wstring line = s.name + L"  [" + s.via + L"]  " +
                             (accent != Accent::None ? L"{" + std::wstring(StyleOf(accent).name) + L"}  " : L"");
