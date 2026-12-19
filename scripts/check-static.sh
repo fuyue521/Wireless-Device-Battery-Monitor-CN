@@ -32,6 +32,7 @@ if [ -z "$py" ]; then
   exit 1
 fi
 "$py" scripts/check-lang.py
+"$py" scripts/check-driver-registration.py
 
 # README test counts must match the tests the Windows target actually runs (linux_hid_test is skipped).
 test_count=$(ls tests/*_test.cpp | grep -v 'linux_hid_test\.cpp$' | wc -l | tr -d ' ')
