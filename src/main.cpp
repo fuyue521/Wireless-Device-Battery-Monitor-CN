@@ -135,7 +135,16 @@ void SaveHidden() {
     RegSetKeyValueW(HKEY_CURRENT_USER, kSettingsKey, L"HiddenDevices", REG_MULTI_SZ, multi.data(), (DWORD)(multi.size() * sizeof(wchar_t)));
 }
 
-bool IsHidden(const std::wstring& key) { return g_hidden.count(key) != 0; }
+bool IsIdentityHidden(const DeviceIdentity& identity) {
+    for (const auto& k : g_hidden)
+        if (IdentityMatchesKey(identity, k)) return true;
+    return false;
+}
+
+bool IsHidden(const std::wstring& key) {
+    const DeviceSnapshot* snapshot = SnapshotFor(key);
+    return snapshot ? IsIdentityHidden(snapshot->identity) : g_hidden.count(key) != 0;
+}
 
 // The user's left-to-right order (device keys), stored as a REG_MULTI_SZ. Devices not in it follow
 // in the default order (by type, then name).
@@ -492,7 +501,10 @@ std::vector<TrayEntry*> OrderedEntries(bool shownOnly) {
     for (auto& [k, e] : g_entries)
         if (!shownOnly || IsShown(e)) list.push_back(&e);
     auto rank = [](const TrayEntry* e) {
-        auto it = std::find(g_order.begin(), g_order.end(), e->key);
+        const DeviceSnapshot* snapshot = SnapshotFor(e->key);
+        if (!snapshot) return INT_MAX;
+        auto it = std::find_if(g_order.begin(), g_order.end(),
+                               [&](const std::wstring& k) { return IdentityMatchesKey(snapshot->identity, k); });
         return it == g_order.end() ? INT_MAX : (int)(it - g_order.begin());
     };
     std::stable_sort(list.begin(), list.end(), [&](const TrayEntry* a, const TrayEntry* b) {
@@ -658,7 +670,18 @@ void SetBrandColors(bool on) {
 }
 
 void ToggleHidden(const std::wstring& key) {
-    if (!g_hidden.erase(key)) g_hidden.insert(key);
+    const DeviceSnapshot* snapshot = SnapshotFor(key);
+    const bool hidden = snapshot ? IsIdentityHidden(snapshot->identity) : g_hidden.count(key) != 0;
+    if (hidden) {
+        for (auto it = g_hidden.begin(); it != g_hidden.end();) {
+            if (snapshot ? IdentityMatchesKey(snapshot->identity, *it) : *it == key)
+                it = g_hidden.erase(it);
+            else
+                ++it;
+        }
+    } else {
+        g_hidden.insert(key);
+    }
     SaveHidden();
     auto it = g_entries.find(key);
     if (it != g_entries.end()) ApplyEntry(it->second);
@@ -677,7 +700,17 @@ void MoveEntry(const std::wstring& key, int dir) {
     std::vector<std::wstring> order;
     for (auto* e : list) order.push_back(e->key);
     for (auto& k : g_order)  // keep the places of devices that are not shown right now
-        if (std::find(order.begin(), order.end(), k) == order.end()) order.push_back(k);
+    {
+        bool coversShown = false;
+        for (auto* e : list) {
+            const DeviceSnapshot* snapshot = SnapshotFor(e->key);
+            if (snapshot && IdentityMatchesKey(snapshot->identity, k)) {
+                coversShown = true;
+                break;
+            }
+        }
+        if (!coversShown) order.push_back(k);
+    }
     g_order = order;
     SaveOrder();
     UpdateWidget();

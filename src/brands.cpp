@@ -44,25 +44,6 @@ bool HasWord(const std::wstring& n, const std::wstring& w) {
     return false;
 }
 
-struct KeyRule { const wchar_t* prefix; Accent a; };
-const KeyRule kKeys[] = {
-    { L"razer:", Accent::Razer }, { L"blackshark:", Accent::Razer }, { L"barracuda:", Accent::Razer },
-    { L"logi:", Accent::Logitech }, { L"g435:", Accent::Logitech },
-    { L"steelseries:", Accent::SteelSeries },
-    { L"corsair:", Accent::Corsair },
-    { L"hyperx:", Accent::HyperX },
-    { L"rog:", Accent::Rog },
-    { L"zowie:", Accent::Zowie },
-    { L"ps:", Accent::PlayStation }, { L"inzone:", Accent::PlayStation },
-    { L"xbox:", Accent::Xbox }, { L"xinput:", Accent::Xbox },
-    { L"galaxybuds:", Accent::Galaxy },
-    { L"airpods:", Accent::Apple },
-    { L"jabra:", Accent::Jabra },
-    { L"jbl:", Accent::Jbl },
-    { L"coolermaster:", Accent::CoolerMaster },
-    { L"steam:", Accent::Steam },
-};
-
 // Vendor ids that only one of these brands uses. Shared ones are left to the name check:
 // 03F0 (HP, also HyperX), 0B05 (ASUS, also ROG), 045E (Microsoft: Xbox pads but also Surface mice).
 struct VidRule { unsigned short vid; Accent a; };
@@ -150,8 +131,6 @@ BrandColor AccentColor(Accent a, bool lightTaskbar) {
 }
 
 Accent BrandOf(const DeviceStatus& s) {
-    for (const auto& k : kKeys)
-        if (StartsWith(s.key, k.prefix)) return k.a;
     std::wstring n = Lower(s.name);
     if (s.vid)
         for (const auto& v : kVids)

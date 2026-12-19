@@ -86,9 +86,10 @@ bool SameConnection(const DeviceObservation& a, const DeviceObservation& b) {
         if (ia.source == ib.source && ia.vid == ib.vid && ia.pid == ib.pid && ia.container == ib.container &&
             ia.instance == ib.instance)
             return true;
-        // A shared compatibility key is still the same tray/CLI row while the migration keeps
-        // legacy single-instance keys.
-        if (!ia.legacyKey.empty() && ia.legacyKey == ib.legacyKey) return true;
+        // A shared compatibility key is still the same row for legacy single-instance behavior.
+        // When two observations carry distinct instance hints they are two devices of one model.
+        if (!ia.legacyKey.empty() && ia.legacyKey == ib.legacyKey && SameInstance(ia.instance, ib.instance))
+            return true;
         if (!ia.container.empty() && !ib.container.empty())
             return Fold(ia.container) == Fold(ib.container) && SameInstance(ia.instance, ib.instance);
         if (!SameDeviceName(a.name, b.name) || !CompatibleVidPid(ia, ib) ||
@@ -144,7 +145,11 @@ bool HasReading(const DeviceObservation& o) {
 
 std::wstring CandidateKey(const DeviceObservation& o) {
     const auto& id = o.identity;
-    if (!id.legacyKey.empty()) return L"legacy|" + id.legacyKey;
+    if (!id.legacyKey.empty()) {
+        std::wstring key = L"legacy|" + id.legacyKey;
+        if (!id.instance.empty()) key += L"|" + Fold(id.instance);
+        return key;
+    }
     if (!id.container.empty()) return L"cont|" + Fold(id.container) + L"|" + Fold(id.instance);
     return L"model|" + Hex4(id.vid) + L":" + Hex4(id.pid) + L"|" + Fold(o.name) + L"|" + Fold(id.instance);
 }

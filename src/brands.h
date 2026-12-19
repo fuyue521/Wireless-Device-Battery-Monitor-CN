@@ -24,5 +24,6 @@ const BrandStyle* AllBrands(int& count);
 const BrandStyle& StyleOf(Accent a);
 BrandColor AccentColor(Accent a, bool lightTaskbar);
 
-// Picks the brand from the driver key ("steelseries:..."), then the USB / Bluetooth vendor id, then the name.
+// Picks the brand from the USB / Bluetooth vendor id, then the device name. The serialized
+// driver/device key is deliberately not consulted.
 Accent BrandOf(const DeviceStatus& s);

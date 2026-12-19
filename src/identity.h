@@ -30,6 +30,7 @@ struct DeviceIdentity {
     std::wstring container;
     std::wstring instance;
     std::wstring key;         // stable serialized key used by settings and UIs
+    std::wstring legacyKey;   // old per-model key kept as a settings compatibility alias
 
     bool operator==(const DeviceIdentity& other) const;
     bool operator!=(const DeviceIdentity& other) const { return !(*this == other); }
@@ -38,6 +39,9 @@ struct DeviceIdentity {
 const wchar_t* SourceToken(DeviceSource source);
 
 // Deterministic identity for one observation. A non-empty legacy key is kept verbatim (opaque
-// compatibility hint); otherwise the key is source:VID:PID with a stable instance suffix when
-// the observation carries a container/instance hint.
+// compatibility hint) and gains an instance suffix only when an instance hint is supplied;
+// otherwise the key is source:VID:PID with a stable container/instance suffix.
 DeviceIdentity MakeIdentity(const ObservationIdentity& hints);
+
+// Persisted hidden/order settings match either the new serialized key or the old per-model alias.
+bool IdentityMatchesKey(const DeviceIdentity& identity, const std::wstring& persistedKey);
