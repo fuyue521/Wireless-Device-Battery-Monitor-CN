@@ -50,6 +50,7 @@ PollContext StartPoll() {
 void PollEveryDriver(PollContext& ctx) {
     PollGlorious(ctx);
     PollAula(ctx);       // before Kysona, which shares the 3554 vendor id and would probe it first
+    PollIlovbee(ctx);    // iLovBee B98 on the 258A:01BB receiver (same 0x13 frame as PollAula)
     PollAulaMouse(ctx);  // AULA X9 Ultra on the shared 320F:22A0 receiver
     PollAulaHeadset(ctx);  // AULA A7Pro on 38A6:0001
     PollPmoWave75(ctx);  // 36B0:3002 PMOKEY WAVE 75 receiver, exact ids only
