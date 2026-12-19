@@ -2,6 +2,8 @@
 // Protocol reference: SDL/src/joystick/hidapi/SDL_hidapi_flydigi.c and
 // https://github.com/HeyOkay/HaloBattery/issues/191 (Windows hardware traces).
 // Only architecture/info queries are sent; no controller takeover or configuration writes.
+// Each vendor collection is a separate HID device instance (the old key already used its path),
+// so every controller is polled and reported on its own.
 #include "drivers.h"
 
 namespace {
@@ -24,10 +26,12 @@ bool Reply(HidDev& d, BYTE command, std::vector<BYTE>& reply) {
 }  // namespace
 
 void PollFlydigi(PollContext& ctx) {
-    if (ctx.IsClaimed(kVid, kPid)) return;
+    bool emitted = false;
     for (const HidColl* c : ctx.Find(kVid, kPid, [](const HidColl& c) {
              return c.page() == 0xFFA0 && c.usage() == 1 && c.inLen() >= 12 && c.outLen() >= 6;
          })) {
+        const std::wstring instance = c->path;
+        if (!instance.empty() && ctx.IsInstanceClaimed(instance)) continue;
         HidDev d;
         if (!d.Open(*c)) continue;
         d.Flush();
@@ -42,13 +46,19 @@ void PollFlydigi(PollContext& ctx) {
         if (state > 2 || level > 5) continue;
         const int connection = r[6];
         if (modern ? (connection > 1) : (connection != 1 && connection != 2)) continue;
-        DeviceStatus s;
-        s.key = L"flydigi:" + c->path;
-        s.name = L"Flydigi Vader 5 Pro";
-        s.kind = DeviceKind::Gamepad;
-        s.via = connection == (modern ? 1 : 2) ? L"2.4 GHz receiver" : L"USB cable";
-        s.percent = state == 2 ? 100 : level * 20;
-        s.charging = state == 1;
-        ctx.Add(s, kVid, kPid);
+        DeviceObservation o;
+        o.identity.source = DeviceSource::Builtin;
+        o.identity.vid = kVid;
+        o.identity.pid = kPid;
+        o.identity.instance = instance;
+        o.identity.legacyKey = L"flydigi:" + c->path;
+        o.name = L"Flydigi Vader 5 Pro";
+        o.kind = DeviceKind::Gamepad;
+        o.via = connection == (modern ? 1 : 2) ? L"2.4 GHz receiver" : L"USB cable";
+        o.percent = state == 2 ? 100 : level * 20;
+        o.charging = state == 1;
+        ctx.Add(o, instance);
+        emitted = true;
     }
+    if (emitted) ctx.Claim(kVid, kPid);  // keep legacy fallbacks from probing this product again
 }

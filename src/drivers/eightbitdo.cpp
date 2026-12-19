@@ -23,6 +23,9 @@
 //    2.4 GHz radio off and the receiver switches from 310B to 6013 (idle). We keep the last known
 //    reading visible as asleep so the controller does not disappear while docked.
 //    Protocol reference: MiguelSanzBr/8bitdo-ultimate2-linux (docs/PROTOCOL.md).
+// This driver keeps its single-instance behavior: the Ultimate 2 family intentionally shares one
+// legacy key across its dongle/cable product ids (310B / 6012 / 6013) and one cached last reading,
+// so there is no per-link instance hint to emit.
 #include "drivers.h"
 
 namespace {
@@ -87,16 +90,20 @@ bool QueryVendor(HidDev& d, const std::vector<BYTE>& req, BYTE cmdLo, BYTE cmdHi
     return false;
 }
 
-bool PollVendorCollection(const HidColl& c, DeviceStatus& s) {
+bool PollVendorCollection(const HidColl& c, DeviceObservation& o) {
     HidDev d;
     if (!d.Open(c)) return false;
 
     bool ult2 = IsUltimate2(c.pid);
-    s.key = ult2 ? L"8bitdo:ultimate2" : (L"8bitdo:" + Hex4(c.pid));
-    s.name = ModelName(c);
-    s.kind = DeviceKind::Gamepad;
-    s.via = L"2.4 GHz dongle or USB";
-    s.graceSec = 1800;
+    o = DeviceObservation{};
+    o.identity.source = DeviceSource::Builtin;
+    o.identity.vid = kVid;
+    o.identity.pid = c.pid;
+    o.identity.legacyKey = ult2 ? L"8bitdo:ultimate2" : (L"8bitdo:" + Hex4(c.pid));
+    o.name = ModelName(c);
+    o.kind = DeviceKind::Gamepad;
+    o.via = L"2.4 GHz dongle or USB";
+    o.graceSec = 1800;
 
     std::vector<BYTE> r;
     bool linkedKnown = false;
@@ -109,9 +116,9 @@ bool PollVendorCollection(const HidColl& c, DeviceStatus& s) {
     if ((!linkedKnown || linked) && QueryVendor(d, { 0x81, 0x04, 0x21, 0x01, 0x00, 0x00, 0x06 }, 0x21, 0x01, r)) {
         int pct = r[18] & 0x7F;
         if (pct > 0 && pct <= 100) {
-            s.connected = true;
-            s.percent = pct;
-            s.charging = (r[18] & 0x80) != 0 && pct < 100;
+            o.connected = true;
+            o.percent = pct;
+            o.charging = (r[18] & 0x80) != 0 && pct < 100;
             if (ult2) g_lastUltimate2Pct = pct;
             return true;
         }
@@ -120,36 +127,36 @@ bool PollVendorCollection(const HidColl& c, DeviceStatus& s) {
     if (QueryVendor(d, { 0x81, 0x04, 0x00, 0x01 }, 0x00, 0x01, r) && r.size() >= 24) {
         USHORT internalPid = (USHORT)(r[22] | (r[23] << 8));
         if (internalPid != kPidDongle && internalPid != kPidDongle24GIdle) {
-            s.via = L"USB cable";
-            s.connected = true;
-            s.charging = true;
-            if (ult2 && g_lastUltimate2Pct >= 0) s.percent = g_lastUltimate2Pct;
+            o.via = L"USB cable";
+            o.connected = true;
+            o.charging = true;
+            if (ult2 && g_lastUltimate2Pct >= 0) o.percent = g_lastUltimate2Pct;
             return true;
         }
         if (ult2 && g_lastUltimate2Pct >= 0) {
-            s.connected = true;
-            s.percent = -1;
-            s.asleep = true;
+            o.connected = true;
+            o.percent = -1;
+            o.asleep = true;
             return true;
         }
-        s.connected = false;
+        o.connected = false;
         return true;
     }
 
     if (c.pid == kPidDongle || c.pid == kPidDongle24GIdle) {
         if (ult2 && g_lastUltimate2Pct >= 0) {
-            s.connected = true;
-            s.percent = -1;
-            s.asleep = true;
+            o.connected = true;
+            o.percent = -1;
+            o.asleep = true;
         } else {
-            s.connected = false;
+            o.connected = false;
         }
         return true;
     }
     return false;
 }
 
-bool PollDInputGamepad(const HidColl& c, DeviceStatus& s) {
+bool PollDInputGamepad(const HidColl& c, DeviceObservation& o) {
     const Model* m = FindModel(c.pid);
     HidDev d;
     if (m && m->needsFeature06 && c.featLen() > 0) {
@@ -167,14 +174,18 @@ bool PollDInputGamepad(const HidColl& c, DeviceStatus& s) {
         found = d.Read(r, 100) >= minLen && (r[0] == 0x01 || r[0] == 0x04) && (r[14] & 0x7F) <= 100;
     if (!found) return false;
     bool ult2 = IsUltimate2(c.pid);
-    s.key = ult2 ? L"8bitdo:ultimate2" : (L"8bitdo:" + Hex4(c.pid));
-    s.name = ModelName(c);
-    s.kind = DeviceKind::Gamepad;
-    s.via = c.path.find(L"00001124") != std::wstring::npos ? L"Bluetooth" : L"2.4 GHz dongle or USB";
-    s.percent = r[14] & 0x7F;
-    s.charging = (r[14] & 0x80) != 0 && s.percent < 100;
-    s.graceSec = 180;
-    if (ult2 && s.percent > 0) g_lastUltimate2Pct = s.percent;
+    o = DeviceObservation{};
+    o.identity.source = DeviceSource::Builtin;
+    o.identity.vid = kVid;
+    o.identity.pid = c.pid;
+    o.identity.legacyKey = ult2 ? L"8bitdo:ultimate2" : (L"8bitdo:" + Hex4(c.pid));
+    o.name = ModelName(c);
+    o.kind = DeviceKind::Gamepad;
+    o.via = c.path.find(L"00001124") != std::wstring::npos ? L"Bluetooth" : L"2.4 GHz dongle or USB";
+    o.percent = r[14] & 0x7F;
+    o.charging = (r[14] & 0x80) != 0 && o.percent < 100;
+    o.graceSec = 180;
+    if (ult2 && o.percent > 0) g_lastUltimate2Pct = o.percent;
     return true;
 }
 
@@ -186,9 +197,10 @@ void Poll8BitDo(PollContext& ctx) {
                  return (c.page() == 0xFF7A || c.page() == 0xFFA0) && c.usage() == 0x0001 &&
                         c.inLen() >= 64 && c.outLen() >= 64;
              })) {
-            DeviceStatus s;
-            if (PollVendorCollection(*c, s)) {
-                ctx.Add(s, vid, pid);
+            DeviceObservation o;
+            if (PollVendorCollection(*c, o)) {
+                ctx.Add(o);
+                ctx.Claim(vid, pid);
                 break;
             }
         }
@@ -196,9 +208,10 @@ void Poll8BitDo(PollContext& ctx) {
             for (const HidColl* c : ctx.Find(vid, pid, [](const HidColl& c) {
                      return c.page() == 0x01 && (c.usage() == 0x05 || c.usage() == 0x04) && c.inLen() >= 15;
                  })) {
-                DeviceStatus s;
-                if (PollDInputGamepad(*c, s)) {
-                    ctx.Add(s, vid, pid);
+                DeviceObservation o;
+                if (PollDInputGamepad(*c, o)) {
+                    ctx.Add(o);
+                    ctx.Claim(vid, pid);
                     break;
                 }
             }

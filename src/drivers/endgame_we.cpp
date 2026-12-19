@@ -5,6 +5,8 @@
 //   Reply:   17-byte input report 09 on FF01:0000 of the same receiver: [09][op][00 00 00][size][payload].
 //   op 04 = battery: payload [percent][charging 0/1]; op 03 = radio link: payload [1 = mouse linked].
 // Only these two status queries are sent; no configuration or EEPROM writes.
+// Each receiver is a separate HID device (its two collections are paired by ReceiverKey), so two
+// XM2we receivers are polled and reported on their own.
 #include "drivers.h"
 
 #include <cwctype>
@@ -68,12 +70,14 @@ std::wstring ReceiverKey(const std::wstring& path) {
 }  // namespace
 
 void PollEndgameWe(PollContext& ctx) {
-    if (ctx.IsClaimed(kVid, kPid)) return;
     auto ins = ctx.Find(kVid, kPid, [](const HidColl& c) { return c.page() == 0xFF01 && c.usage() == 0x0000 && c.inLen() >= 17; });
+    bool emitted = false;
     for (const HidColl* f : ctx.Find(kVid, kPid, [](const HidColl& c) { return c.page() == 0xFF02 && c.usage() == 0x0002 && c.featLen() >= 17; })) {
+        const std::wstring instance = ReceiverKey(f->path);
+        if (!instance.empty() && ctx.IsInstanceClaimed(instance)) continue;
         const HidColl* inColl = nullptr;
         for (const HidColl* i : ins)
-            if (ReceiverKey(i->path) == ReceiverKey(f->path)) inColl = i;
+            if (ReceiverKey(i->path) == instance) inColl = i;
         if (!inColl) continue;  // without the reply collection nothing is sent
         HidDev feat, in;
         if (!feat.OpenFeatureOnly(*f) || !in.Open(*inColl)) continue;
@@ -81,20 +85,25 @@ void PollEndgameWe(PollContext& ctx) {
         bool gotBattery = Query(feat, in, kBattery, battery);  // battery first: the link can drop as the charger goes in
         bool gotLink = Query(feat, in, kLink, link);
         if (!gotBattery || battery[0] > 100) continue;
-        DeviceStatus s;
-        s.key = L"endgame:1961";
-        s.name = L"Endgame Gear XM2we";
-        s.kind = DeviceKind::Mouse;
-        s.via = L"2.4 GHz receiver";
-        s.graceSec = 1800;
+        DeviceObservation o;
+        o.identity.source = DeviceSource::Builtin;
+        o.identity.vid = kVid;
+        o.identity.pid = kPid;
+        o.identity.instance = instance;
+        o.identity.legacyKey = L"endgame:1961";
+        o.name = L"Endgame Gear XM2we";
+        o.kind = DeviceKind::Mouse;
+        o.via = L"2.4 GHz receiver";
+        o.graceSec = 1800;
         bool charging = battery.size() > 1 && battery[1] == 1;
         if (charging || (gotLink && link[0] == 1)) {
-            s.percent = battery[0];
-            s.charging = charging;
+            o.percent = battery[0];
+            o.charging = charging;
         } else {
-            s.asleep = true;  // the receiver answered, the mouse is not linked: keep the last value
+            o.asleep = true;  // the receiver answered, the mouse is not linked: keep the last value
         }
-        ctx.Add(s, kVid, kPid);
-        return;
+        ctx.Add(o, instance);
+        emitted = true;
     }
+    if (emitted) ctx.Claim(kVid, kPid);  // keep legacy fallbacks from probing the receiver again
 }

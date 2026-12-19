@@ -7,7 +7,13 @@
 // Hitscan's web configurator (control.hitscan.com) and G-Wolves' (mouse.xyz, Config/env-models.json).
 // WLMouse's YING IDs: https://gm.wlmouse.gg/Config/env-models.json. The 1K dongle is shared
 // with other models; only the YING 8K receiver and its battery collection are matched here.
+// Each mouse/receiver is a separate HID device, so two mice of one model are polled and reported
+// on their own. The product-level claim is still set after a reading so the fallback drivers
+// (Kysona shares 3770 / 33E4, WLMouse shares 36A7) do not probe the same device with the wrong
+// protocol.
 #include "drivers.h"
+
+#include <cwctype>
 
 // Model names and cable product ids from G-Wolves' own device list (mouse.xyz/Config/env-models.json).
 // 33E4:3854 is a dongle shared by many models, so it has no specific name.
@@ -56,6 +62,41 @@ bool GWolvesIsCable(USHORT pid) {
 }
 
 namespace {
+
+// Identifies the mouse/receiver a HID collection belongs to. A Windows path looks like
+//   \\?\hid#vid_258a&pid_2022&mi_01&col01#7&2a2b3c4d&0&0000#{guid}
+// and the collections of one interface differ only in "&colNN" and the last "&NNNN" of the
+// instance part. Paths of another shape (e.g. /dev/hidrawN on Linux) already name one device.
+std::wstring DeviceKey(const std::wstring& path) {
+    std::wstring p = path;
+    for (auto& ch : p) ch = (wchar_t)towlower(ch);
+    size_t a = p.find(L'#');
+    size_t b = a == std::wstring::npos ? a : p.find(L'#', a + 1);
+    size_t e = b == std::wstring::npos ? b : p.find(L'#', b + 1);
+    if (e == std::wstring::npos) return p;
+    std::wstring hw = p.substr(a + 1, b - a - 1), inst = p.substr(b + 1, e - b - 1);
+    size_t col = hw.find(L"&col");
+    if (col != std::wstring::npos) hw.erase(col, 6);
+    size_t amp = inst.rfind(L'&');
+    if (amp != std::wstring::npos) inst.erase(amp);
+    return hw + L"#" + inst;
+}
+
+std::vector<std::vector<const HidColl*>> GroupByDevice(const std::vector<const HidColl*>& colls,
+                                                       std::vector<std::wstring>& order) {
+    std::vector<std::vector<const HidColl*>> groups;
+    for (const HidColl* c : colls) {
+        const std::wstring key = DeviceKey(c->path);
+        size_t i = 0;
+        while (i < order.size() && order[i] != key) i++;
+        if (i == order.size()) {
+            order.push_back(key);
+            groups.push_back({});
+        }
+        groups[i].push_back(c);
+    }
+    return groups;
+}
 
 struct Vendor {
     USHORT vid;
@@ -113,43 +154,57 @@ const Vendor kVendors[] = {
 void PollGlorious(PollContext& ctx) {
     for (const Vendor& v : kVendors) {
         for (auto [vid, pid] : ctx.Products(v.vid)) {
-            for (const HidColl* c : ctx.Find(vid, pid, [&v](const HidColl& c) {
-                     return c.featLen() == 65 && (!v.matches || v.matches(c));
-                 })) {
-                HidDev d;
-                if (!d.OpenFeatureOnly(*c)) continue;
-                std::vector<BYTE> r;
-                bool ok = false;
-                for (int attempt = 0; attempt < 2; attempt++) {
-                    std::vector<BYTE> w(65, 0);
-                    w[3] = 0x02; w[4] = 0x02; w[6] = 0x83;
-                    if (!d.SetFeature(w)) break;
-                    Sleep(v.replyDelayMs);
-                    if (!d.GetFeature(0, r) || r.size() < 9) break;
-                    if (r[6] != 0x83 || (r[1] & 0xF0) != 0xA0) break;  // not this protocol
-                    if (r[1] == 0xA0 && attempt == 0) { Sleep(400); continue; }  // waking up: ask again
-                    ok = true;
+            auto colls = ctx.Find(vid, pid, [&v](const HidColl& c) {
+                return c.featLen() == 65 && (!v.matches || v.matches(c));
+            });
+            std::vector<std::wstring> order;
+            auto groups = GroupByDevice(colls, order);
+            bool emitted = false;
+            for (size_t g = 0; g < groups.size(); g++) {
+                const std::wstring& instance = order[g];
+                if (!instance.empty() && ctx.IsInstanceClaimed(instance)) continue;
+                for (const HidColl* c : groups[g]) {
+                    HidDev d;
+                    if (!d.OpenFeatureOnly(*c)) continue;
+                    std::vector<BYTE> r;
+                    bool ok = false;
+                    for (int attempt = 0; attempt < 2; attempt++) {
+                        std::vector<BYTE> w(65, 0);
+                        w[3] = 0x02; w[4] = 0x02; w[6] = 0x83;
+                        if (!d.SetFeature(w)) break;
+                        Sleep(v.replyDelayMs);
+                        if (!d.GetFeature(0, r) || r.size() < 9) break;
+                        if (r[6] != 0x83 || (r[1] & 0xF0) != 0xA0) break;  // not this protocol
+                        if (r[1] == 0xA0 && attempt == 0) { Sleep(400); continue; }  // waking up: ask again
+                        ok = true;
+                        break;
+                    }
+                    if (!ok) continue;
+                    DeviceObservation o;
+                    o.identity.source = DeviceSource::Builtin;
+                    o.identity.vid = vid;
+                    o.identity.pid = pid;
+                    o.identity.instance = instance;
+                    o.identity.legacyKey = v.keyPrefix + Hex4(pid);
+                    const wchar_t* known = v.name(pid);
+                    if (known) {
+                        o.name = known;
+                        o.kind = DeviceKind::Mouse;
+                    } else {
+                        o.name = HidProduct(*c);
+                        if (o.name.empty()) o.name = L"Wireless device";
+                        o.kind = SinowealthKind(ctx.colls, vid, pid, o.name);
+                    }
+                    o.via = v.isCable(pid) ? L"USB cable" : L"2.4 GHz receiver";
+                    o.charging = v.isCable(pid) || r[7] == 0x01;
+                    if (r[1] == 0xA1 && r[8] <= 100) o.percent = Clamp100(r[8] ? r[8] : 1);
+                    else o.asleep = true;
+                    ctx.Add(o, instance);
+                    emitted = true;
                     break;
                 }
-                if (!ok) continue;
-                DeviceStatus s;
-                s.key = v.keyPrefix + Hex4(pid);
-                const wchar_t* known = v.name(pid);
-                if (known) {
-                    s.name = known;
-                    s.kind = DeviceKind::Mouse;
-                } else {
-                    s.name = HidProduct(*c);
-                    if (s.name.empty()) s.name = L"Wireless device";
-                    s.kind = SinowealthKind(ctx.colls, vid, pid, s.name);
-                }
-                s.via = v.isCable(pid) ? L"USB cable" : L"2.4 GHz receiver";
-                s.charging = v.isCable(pid) || r[7] == 0x01;
-                if (r[1] == 0xA1 && r[8] <= 100) s.percent = Clamp100(r[8] ? r[8] : 1);
-                else s.asleep = true;
-                ctx.Add(s, vid, pid);
-                break;
             }
+            if (emitted) ctx.Claim(vid, pid);  // keep Kysona / WLMouse / fallbacks off this product
         }
     }
 }

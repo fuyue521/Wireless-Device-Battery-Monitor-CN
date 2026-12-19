@@ -19,6 +19,9 @@
 // The XInput identity (045E:028E) exposes no vendor collection at all - that is why the generic
 // XInput paths can only ever invent a "100 %" for this pad. Once the pipe gives us the real level we
 // claim that identity as well, so PollWgi does not add a second, wrong entry for the same device.
+// This driver stays single-instance: the service pipe reports only the first gamepad and carries no
+// instance identity, and the DInput vendor collection is the same pad's fallback path, so no
+// container/instance hint is emitted.
 #include "drivers.h"
 
 namespace {
@@ -273,19 +276,22 @@ void PollFlydigiVader4(PollContext& ctx)
     int connectType = -1;
     if (ReadServiceLevel(level, connectType))
     {
-        DeviceStatus s;
-        s.key = L"flydigi:" + Hex4(kPid);
+        DeviceObservation o;
+        o.identity.source = DeviceSource::Builtin;
+        o.identity.vid = kVid;
+        o.identity.pid = kPid;
+        o.identity.legacyKey = L"flydigi:" + Hex4(kPid);
         // The pipe lists the whole FlyDigi family and carries no product name, so this is the family
         // label rather than a per-model guess.
-        s.name = L"FlyDigi Vader 4 Pro";
-        s.via = ViaOf(connectType);
-        s.kind = DeviceKind::Gamepad;
-        s.percent = Clamp100(level * 100 / kPipeLevelMax);
-        s.charging = false;
-        s.vid = kVid;
+        o.name = L"FlyDigi Vader 4 Pro";
+        o.via = ViaOf(connectType);
+        o.kind = DeviceKind::Gamepad;
+        o.percent = Clamp100(level * 100 / kPipeLevelMax);
+        o.charging = false;
         // Keep the raw step visible: the pad only knows 0..6, the percentage is derived.
-        s.detail = std::to_wstring(level) + L"/" + std::to_wstring(kPipeLevelMax) + L" levels";
-        ctx.Add(s, kVid, kPid);
+        o.detail = std::to_wstring(level) + L"/" + std::to_wstring(kPipeLevelMax) + L" levels";
+        ctx.Add(o);
+        ctx.Claim(kVid, kPid);  // single-instance pipe: keep the existing claim behavior
         // Same physical pad is exposed as 045E:028E in XInput mode; without this the generic
         // Xbox path would add a second entry with a made-up 100 %.
         ctx.Claim(kXinputVid, kXinputPid);
@@ -334,16 +340,19 @@ void PollFlydigiVader4(PollContext& ctx)
         if (lvl > kLevelMax)
             continue;
 
-        DeviceStatus s;
-        s.key = L"flydigi:" + Hex4(kPid);
-        s.name = L"FlyDigi Vader 4 Pro";
-        s.via = L"2.4 GHz receiver";
-        s.kind = DeviceKind::Gamepad;
-        s.percent = Clamp100(lvl * 100 / kLevelMax);
-        s.charging = false;
-        s.vid = kVid;
-        s.detail = std::to_wstring(lvl) + L"/" + std::to_wstring(kLevelMax) + L" steps";
-        ctx.Add(s, kVid, kPid);
+        DeviceObservation o;
+        o.identity.source = DeviceSource::Builtin;
+        o.identity.vid = kVid;
+        o.identity.pid = kPid;
+        o.identity.legacyKey = L"flydigi:" + Hex4(kPid);
+        o.name = L"FlyDigi Vader 4 Pro";
+        o.via = L"2.4 GHz receiver";
+        o.kind = DeviceKind::Gamepad;
+        o.percent = Clamp100(lvl * 100 / kLevelMax);
+        o.charging = false;
+        o.detail = std::to_wstring(lvl) + L"/" + std::to_wstring(kLevelMax) + L" steps";
+        ctx.Add(o);
+        ctx.Claim(kVid, kPid);  // single-instance fallback: keep the existing claim behavior
         ctx.Claim(kXinputVid, kXinputPid);
         break;
     }
