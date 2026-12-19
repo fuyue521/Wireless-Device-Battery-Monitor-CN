@@ -29,66 +29,15 @@ clean:
 	rm -rf build WirelessBattery.exe
 
 # ---- Unit tests ---------------------------------------------------------------------------
-# Every runnable test is tests/<name>.cpp plus the optional sources in <name>_SOURCES.
-# TEST_NAMES is checked against tests/*_test.cpp at parse time; linux_hid_test is skipped
-# because it needs the Linux shim in src/linux. Test builds and runs use TEST_JOBS parallel jobs.
+# tests/*_test.cpp is the single source of truth: every runnable test is discovered from that
+# directory (linux_hid_test is skipped because it needs the Linux shim in src/linux). A test that
+# needs extra sources or special flags sets <name>_SOURCES / <name>_CXXFLAGS below; a missing
+# source fails at link time with the undefined Poll... symbol naming the needed driver.
+# Test builds and runs use TEST_JOBS parallel jobs.
 NPROC := $(shell nproc 2>/dev/null || echo 2)
 TEST_JOBS ?= $(NPROC)
 
-TEST_NAMES := \
-    astro_driver_test \
-    steelseries_mouse_test \
-    rapoo_protocol_test \
-    rapoo_driver_test \
-    ninjutso_driver_test \
-    cherry_driver_test \
-    atk_keyboard_driver_test \
-    ninjutso_cable_test \
-    machenike_driver_test \
-    niceboy_driver_test \
-    alienware_driver_test \
-    mchose_modern_driver_test \
-    mchose_glw_driver_test \
-    vaxee_driver_test \
-    finalmouse_driver_test \
-    keychron_driver_test \
-    hyperx_haste_driver_test \
-    galaxy_buds_protocol_test \
-    logitech_g435_0adf_test \
-    xenta_protocol_test \
-    labels_test \
-    brands_test \
-    arbiter_driver_test \
-    dareu_driver_test \
-    semico_driver_test \
-    steelseries_driver_test \
-    kysona_driver_test \
-    pmo_wave75_driver_test \
-    widget_leftend_test \
-    reconcile_test \
-    poll_context_test \
-    akko_driver_test \
-    ajazz_ak992_driver_test \
-    ajazz_aula_receivers_driver_test \
-    aula_driver_test \
-    mchose_a5_driver_test \
-    mchose_v9pro_driver_test \
-    mchose_v9turbo_driver_test \
-    xiberia_driver_test \
-    crociris_driver_test \
-    hecate_mojhon_driver_test \
-    dexp_driver_test \
-    raigor_driver_test \
-    darkrim_driver_test \
-    solakaka_driver_test \
-    scyrox_driver_test \
-    ml903_nearlink_driver_test \
-    pressplay_icarus_driver_test
-
-TEST_FILES := $(patsubst tests/%.cpp,%,$(filter-out tests/linux_hid_test.cpp,$(wildcard tests/*_test.cpp)))
-ifneq ($(sort $(TEST_NAMES)),$(sort $(TEST_FILES)))
-$(error tests/ and Makefile TEST_NAMES disagree: add the missing test to TEST_NAMES and README test count)
-endif
+TEST_NAMES := $(patsubst tests/%.cpp,%,$(filter-out tests/linux_hid_test.cpp,$(wildcard tests/*_test.cpp)))
 
 TEST_BINS := $(addprefix build/,$(addsuffix .exe,$(TEST_NAMES)))
 

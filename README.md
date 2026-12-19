@@ -200,7 +200,7 @@ GitHub Actions 承担全部构建与打包，本地只需要工具链用来验�
 bash scripts/check-static.sh
 ```
 
-`make test` 以 `tests/*_test.cpp` 为准：新增测试文件却忘了写进 `Makefile` 的 `test` 目标时，它会直接失败而不是悄悄跳过。
+`make test` 以 `tests/*_test.cpp` 为唯一来源：目录里的测试会被自动发现、并行编译和运行（`linux_hid_test` 除外）；测试若需要额外驱动源码或特殊编译参数，在 `Makefile` 中用 `<name>_SOURCES` / `<name>_CXXFLAGS` 声明。
 
 发布新版本（版本号共五处，`scripts/check-version.sh` 会一起校验）：
 

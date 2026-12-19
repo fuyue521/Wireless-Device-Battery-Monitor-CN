@@ -29,3 +29,4 @@ Single-context layout: GLOSSARY.md and docs/adr/ at the repo root. See `docs/age
 | Local agent-only files (`.dsh/`, `.AGENT`, `.claude/`, `CLAUDE.md`) stay untracked and unpublished. | `scripts/check-static.sh` rejects them if tracked |
 | Docs and contributor examples use the current observation API and never reference removed `PollAllDevices()`, `legacy_observations`, or `ctx.Add(DeviceStatus, ...)`. | `scripts/check-static.sh` |
 | Upstream availability is stated only in README「上游状态」; release-note templates link there instead of copying mutable status. | `scripts/check-static.sh` |
+| Runnable unit tests are discovered from `tests/*_test.cpp`; do not add a test manifest or per-test recipe lines to the Makefile. Only extra sources/flags use `<name>_SOURCES` / `<name>_CXXFLAGS`, and README's test count still matches the tree. | `Makefile` auto-discovery and `scripts/check-static.sh` |

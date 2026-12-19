@@ -64,8 +64,8 @@ jobs:
           if ($info.ProductVersion -ne $app) { throw "exe ProductVersion is $($info.ProductVersion), APP_VERSION is $app" }
           Write-Host "WirelessBattery.exe reports version $app"
 
-      # The recipe fails if a tests/*.cpp file has no line of its own, so a new test cannot be
-      # written and then quietly never run.
+      # tests/*_test.cpp is the single source of truth: make test discovers and runs every test
+      # automatically (linux_hid_test is the Linux-only exception).
       - name: Run unit tests
         shell: msys2 {0}
         run: make test
