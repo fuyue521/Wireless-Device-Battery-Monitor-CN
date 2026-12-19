@@ -72,6 +72,7 @@ akko_driver_test_SOURCES := src/drivers/akko.cpp
 ajazz_ak992_driver_test_SOURCES := src/drivers/ajazz_ak992.cpp
 ajazz_aula_receivers_driver_test_SOURCES := src/drivers/ajazz_aula_receivers.cpp
 aula_driver_test_SOURCES := src/drivers/aula_headset.cpp src/drivers/aula_mouse.cpp
+ilovbee_driver_test_SOURCES := src/drivers/ilovbee.cpp
 mchose_a5_driver_test_SOURCES := src/drivers/mchose_a5.cpp
 mchose_v9pro_driver_test_SOURCES := src/drivers/mchose_v9pro.cpp
 mchose_v9turbo_driver_test_SOURCES := src/drivers/mchose_v9turbo.cpp
