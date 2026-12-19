@@ -8,3 +8,5 @@ third_party/
 CLAUDE.md
 # local development notes (not part of the published project)
 .AGENT
+# local DSH agent skills and notes (not part of the published project)
+.dsh/
