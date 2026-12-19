@@ -128,7 +128,7 @@ int main() {
         Ulx(37, { 1 }),
     } } });
     assert(writes.size() == 2 && writes[0].second == Get(0x04, 21) && writes[1].second == Get(0x04, 96));
-    assert(ctx.out.empty() && ctx.observations.size() == 1 && ctx.IsClaimed(0x361D, 0x0100));
+    assert(ctx.observations.size() == 1 && ctx.IsClaimed(0x361D, 0x0100));
     const auto& o = ctx.observations[0];
     ExpectIdentity(o, 0x0100, L"finalmouse:0100", L"ulx");
     assert(o.percent == 50 && o.millivolts == 3880 && o.charging && !o.asleep && o.connected);

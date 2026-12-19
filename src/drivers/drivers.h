@@ -1,7 +1,7 @@
 #pragma once
 // Each driver looks at the enumerated HID collections, talks to the devices it recognises and
-// appends what it finds. A driver claims a device (vendor/product id) once it has handled it so
-// that the generic fallbacks further down the chain do not report it twice.
+// appends structured observations. Model-level claims only stop drivers further down the chain
+// from probing the same vendor/product id again; they are not device identity or final dedupe.
 #include <set>
 #include <utility>
 #include <vector>
@@ -14,20 +14,13 @@ struct PollContext
 {
     std::vector<HidColl> colls;
     std::set<std::pair<USHORT, USHORT>> claimed;
-    std::vector<DeviceStatus> out;
-    // Additive instance-level API. Legacy drivers keep using `out`, `Add` and `Claim` above.
+    // Instance-level output and claims.
     std::vector<DeviceObservation> observations;
     std::set<std::wstring> claimedInstances;
 
+    // Probe-avoidance only: a claimed model is not probed by later drivers.
     bool IsClaimed(USHORT vid, USHORT pid) const { return claimed.count({vid, pid}) != 0; }
     void Claim(USHORT vid, USHORT pid) { claimed.insert({vid, pid}); }
-    void Add(const DeviceStatus &s, USHORT vid, USHORT pid)
-    {
-        out.push_back(s);
-        if (!out.back().vid) out.back().vid = vid;
-        if (!out.back().pid) out.back().pid = pid;
-        Claim(vid, pid);
-    }
     bool IsInstanceClaimed(const std::wstring &instance) const
     {
         return claimedInstances.count(instance) != 0;
@@ -44,7 +37,7 @@ struct PollContext
         observations.push_back(o);
         ClaimInstance(instance);
     }
-    // Distinct (vid, pid) pairs for a vendor that are not claimed yet.
+    // Distinct (vid, pid) pairs for a vendor that have not been probed yet.
     std::vector<std::pair<USHORT, USHORT>> Products(USHORT vid) const
     {
         std::set<std::pair<USHORT, USHORT>> s;

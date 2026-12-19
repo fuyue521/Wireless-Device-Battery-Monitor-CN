@@ -76,7 +76,6 @@ int main() {
         for (const auto& sample : samples) {
             replyValue = sample.reply;
             auto ctx = Poll(model.pid);
-            CHECK(ctx.out.empty());
             CHECK(ctx.observations.size() == 1 && ctx.IsClaimed(0x1038, model.pid));
             const auto& status = ctx.observations.front();
             if (status.percent != sample.percent || status.charging != sample.charging || status.connected != sample.connected) {
@@ -99,13 +98,13 @@ int main() {
     writeOk = false;
     {
         auto ctx = Poll(0x1838);
-        CHECK(ctx.observations.empty() && ctx.out.empty());
+        CHECK(ctx.observations.empty());
     }
     writeOk = true;
     for (int size : { 0, 1 }) {
         replySize = size;
         auto ctx = Poll(0x1838);
-        CHECK(ctx.observations.empty() && ctx.out.empty() && ctx.claimed.empty());
+        CHECK(ctx.observations.empty() && ctx.claimed.empty());
     }
     std::puts("SteelSeries mouse tests passed (eight models, USB/wireless, battery bounds, charging, offline, I/O failures).");
 }

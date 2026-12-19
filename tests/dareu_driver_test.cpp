@@ -104,7 +104,6 @@ int main() {
     auto ctx = Context();
     replies = { Reply() };
     PollDareu(ctx);
-    assert(ctx.out.empty());  // the legacy output list is no longer used
     assert(ctx.observations.size() == 1 && ctx.IsClaimed(0x260D, 0x1074));
     const auto& o = ctx.observations[0];
     assert(o.identity.source == DeviceSource::Builtin && o.identity.vid == 0x260D && o.identity.pid == 0x1074);

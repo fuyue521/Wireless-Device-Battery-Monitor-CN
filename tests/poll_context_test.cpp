@@ -1,4 +1,5 @@
-// Checks the additive instance-level polling API without touching any HID device.
+// Checks the instance-level polling output/claim API and the probe-only model claim without
+// touching any HID device.
 #include <cstdio>
 #include <string>
 
@@ -46,13 +47,9 @@ int main() {
     Expect(ctx.IsInstanceClaimed(b), "second instance can be claimed independently");
     Expect(!ctx.IsInstanceClaimed(std::wstring()), "an empty instance id is never stored as a claim");
 
-    DeviceStatus s;
-    s.key = L"legacy:1";
-    s.name = L"Legacy";
-    ctx.Add(s, a.vid, a.pid);
-    Expect(ctx.out.size() == 1 && ctx.out[0].vid == a.vid && ctx.out[0].pid == a.pid && ctx.IsClaimed(a.vid, a.pid),
-           "legacy output API keeps setting vid/pid and claiming the model");
-    Expect(ctx.observations.size() == 1, "legacy output does not smuggle entries into the new observation list");
+    ctx.Claim(a.vid, a.pid);
+    Expect(ctx.IsClaimed(a.vid, a.pid), "model-level probe claim is still available for driver ordering");
+    Expect(ctx.observations.size() == 1, "a model probe claim does not create an output observation");
 
     if (failures) {
         printf("poll_context_test: %d failure(s)\n", failures);

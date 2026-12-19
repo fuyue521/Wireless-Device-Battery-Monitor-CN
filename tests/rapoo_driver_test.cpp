@@ -50,7 +50,6 @@ std::wstring Hex4(USHORT v) {
 }
 
 void ExpectStructured(const PollContext& ctx, USHORT vid, USHORT pid, const wchar_t* legacyKey) {
-    assert(ctx.out.empty());  // migrated driver must not write legacy status rows
     assert(ctx.observations.size() == 1);
     const auto& o = ctx.observations[0];
     assert(o.identity.source == DeviceSource::Builtin);
@@ -89,7 +88,7 @@ int main() {
     ctx.colls = { receiver };
     reports.clear();
     PollRapoo(ctx); // timeout must not claim an unknown/sleeping device or invent a level
-    assert(ctx.observations.empty() && ctx.out.empty() && ctx.claimed.empty());
+    assert(ctx.observations.empty() && ctx.claimed.empty());
 
     ctx = {};
     ctx.colls = { Collection(0x1215, L"legacy", 7), Collection(0x4415, L"legacy-cable", 7) };
@@ -139,7 +138,7 @@ int main() {
     ctx.colls = { receiver };
     reports = { { L"receiver", { { 0xBB, 0xB0, 0x81, 0x20, 3, 2, 50 } } } };
     PollRapoo(ctx);
-    assert(ctx.observations.empty() && ctx.out.empty() && ctx.claimed.empty());
+    assert(ctx.observations.empty() && ctx.claimed.empty());
 
     // VT9 Gen 2 exposes a 16-byte Nordic 54L report on its 2.4 GHz receiver (24AE:1414) and a
     // 19-byte report on its USB cable (24AE:4614); both merge under the same rapoo:4614 key.
@@ -215,7 +214,7 @@ int main() {
     ctx.colls = { otherVendor, config, wrongPage, Collection(0x1215, L"silent-sibling", 10),
                   Collection(0x1C00, L"unrecognised-telink", 7) };
     PollRapoo(ctx);
-    assert(opens == 0 && ctx.observations.empty() && ctx.out.empty());
+    assert(opens == 0 && ctx.observations.empty());
     ctx.colls = { receiver };
     ctx.Claim(receiver.vid, receiver.pid);
     PollRapoo(ctx);

@@ -2,7 +2,7 @@
 
 ## Why the original program missed the mouse
 
-`PollAllDevices()` enumerates Windows HID top-level collections once per refresh. Each vendor
+`PollAllObservations()` enumerates Windows HID top-level collections once per refresh. Each vendor
 driver recognises a protocol, adds a `DeviceStatus`, and claims its VID/PID so the generic drivers
 do not add it again. The UI already handles percentage, charging, and the last reading while asleep.
 

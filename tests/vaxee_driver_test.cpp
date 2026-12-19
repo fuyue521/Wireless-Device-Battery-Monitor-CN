@@ -42,7 +42,6 @@ PollContext Poll(std::vector<std::vector<BYTE>> data, USHORT pid = 0x1002) {
     return ctx;
 }
 void ExpectStructured(const PollContext& ctx, USHORT pid, const wchar_t* legacyKey, const wchar_t* instance) {
-    assert(ctx.out.empty());  // migrated driver must not write legacy status rows
     assert(ctx.observations.size() == 1);
     const auto& o = ctx.observations[0];
     assert(o.identity.source == DeviceSource::Builtin);
@@ -103,7 +102,7 @@ int main() {
     assert(ctx.IsClaimed(0x3057, 0x1011));
     PollContext unplugged;
     PollVaxee(unplugged);
-    assert(unplugged.out.empty() && unplugged.observations.size() == 1 && !unplugged.observations[0].connected);
+    assert(unplugged.observations.size() == 1 && !unplugged.observations[0].connected);
     const auto& gone = unplugged.observations[0];
     assert(gone.identity.source == DeviceSource::Builtin && gone.identity.vid == 0x3057 && gone.identity.pid == 0x1011);
     assert(gone.identity.legacyKey == L"vaxee:test-cable" && gone.identity.instance == L"test-cable");
@@ -111,7 +110,7 @@ int main() {
     assert(unplugged.claimed.empty()); // No hardware is claimed when it is physically gone.
     PollContext unpluggedAgain;
     PollVaxee(unpluggedAgain);
-    assert(unpluggedAgain.out.empty() && unpluggedAgain.observations.empty());
+    assert(unpluggedAgain.observations.empty());
     ctx = Poll({Reply(0x0B, 20), Reply(0x10, 1)});
     ExpectStructured(ctx, 0x1002, L"vaxee:test-receiver", L"test-receiver");
     assert(ctx.observations[0].percent == 100 && ctx.observations[0].charging);
@@ -122,30 +121,30 @@ int main() {
     ExpectStructured(ctx, 0x1002, L"vaxee:test-receiver", L"test-receiver");
     assert(ctx.observations[0].percent == 35 && queries == 3);
     ctx = Poll({Reply(0x0B, 21), Reply(0x10, 10)});
-    assert(ctx.observations.empty() && ctx.out.empty() && ctx.claimed.empty());
+    assert(ctx.observations.empty() && ctx.claimed.empty());
     auto badHeader = Reply(0x0B, 10);
     badHeader[1] = 0;
     ctx = Poll({badHeader, std::vector<BYTE>(5)});
-    assert(ctx.observations.empty() && ctx.out.empty());
+    assert(ctx.observations.empty());
     for (int offset : {0, 2, 4}) {
         auto bad = Reply(0x0B, 10);
         bad[offset] = 0;
         ctx = Poll({bad, bad});
-        assert(ctx.observations.empty() && ctx.out.empty() && ctx.claimed.empty() && queries == 2);
+        assert(ctx.observations.empty() && ctx.claimed.empty() && queries == 2);
     }
     // A stale battery reply must not be interpreted as a charging response.
     ctx = Poll({Reply(0x0B, 10), Reply(0x0B, 10)});
     ExpectStructured(ctx, 0x1002, L"vaxee:test-receiver", L"test-receiver");
     assert(ctx.observations[0].percent == 50 && !ctx.observations[0].charging);
     ctx = Poll({});
-    assert(ctx.observations.empty() && ctx.out.empty());
+    assert(ctx.observations.empty());
     sendOk = false;
     ctx = Poll({Reply(0x0B, 10)});
-    assert(ctx.observations.empty() && ctx.out.empty());
+    assert(ctx.observations.empty());
     sendOk = true;
     openOk = false;
     ctx = Poll({Reply(0x0B, 10)});
-    assert(ctx.observations.empty() && ctx.out.empty() && queries == 0);
+    assert(ctx.observations.empty() && queries == 0);
     openOk = true;
     ctx = {};
     auto wrongVendor = Collection(), wrongPid = Collection(), wrongPage = Collection();
@@ -158,7 +157,7 @@ int main() {
     ctx.colls = {wrongVendor, wrongPid, wrongPage, wrongUsage, wrongLength};
     before = opens;
     PollVaxee(ctx);
-    assert(opens == before && ctx.observations.empty() && ctx.out.empty());
+    assert(opens == before && ctx.observations.empty());
 
     // Two identical receivers on different HID collection paths are both reported and claimed per instance.
     {
@@ -167,7 +166,7 @@ int main() {
         PollContext multi;
         multi.colls = {Collection(L"test-receiver-a"), Collection(L"test-receiver-b")};
         PollVaxee(multi);
-        assert(multi.out.empty() && multi.observations.size() == 2);
+        assert(multi.observations.size() == 2);
         const auto& a = multi.observations[0];
         const auto& b = multi.observations[1];
         assert(a.identity.source == DeviceSource::Builtin && a.identity.vid == 0x3057 && a.identity.pid == 0x1002);

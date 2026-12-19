@@ -12,7 +12,6 @@
 #include <vector>
 
 #include "../../../src/identity.h"
-#include "../../../src/legacy_observations.h"
 #include "../../../src/reconcile.h"
 
 namespace {
@@ -45,16 +44,19 @@ std::string Narrow(const std::wstring& wide) {
 }
 
 DeviceObservation BaseObservation(int i) {
-    DeviceStatus s;
-    s.key = Widen(("verify:dev" + std::to_string(i)).c_str());
-    s.name = Widen(("Verify device " + std::to_string(i)).c_str());
-    s.via = L"test";
-    s.kind = DeviceKind::Mouse;
-    s.percent = 50 + i;
-    s.connected = true;
+    DeviceObservation o;
+    o.identity.source = DeviceSource::Builtin;
+    o.identity.vid = 0x1234;
+    o.identity.pid = (unsigned short)(0x5600 + i);
+    o.identity.legacyKey = Widen(("verify:dev" + std::to_string(i)).c_str());
+    o.name = Widen(("Verify device " + std::to_string(i)).c_str());
+    o.via = L"test";
+    o.kind = DeviceKind::Mouse;
+    o.percent = 50 + i;
+    o.connected = true;
     // Device 1 has a protocol-declared grace window; the others have none.
-    s.graceSec = (i == 1) ? 5 : 0;
-    return ObservationFromLegacy(s);
+    o.graceSec = (i == 1) ? 5 : 0;
+    return o;
 }
 
 const std::vector<DeviceObservation>& BaseObservations() {

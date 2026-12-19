@@ -1,6 +1,6 @@
 ---
 name: reconcile-presence-verification
-description: "Bounded exhaustive verification of the device reconciler's presence rules in src/reconcile.cpp. Use when changing Reconciler::Reconcile, session aging, grace/miss/suspect removal, or the legacy observation adapter."
+description: "Bounded exhaustive verification of the device reconciler's presence rules in src/reconcile.cpp. Use when changing Reconciler::Reconcile, session aging, grace/miss/suspect removal, or observation fields feeding it."
 ---
 
 # Reconcile presence verification
@@ -53,8 +53,8 @@ tools/libraries).
 
 No C++ model checker or proof assistant is installed in this repository's toolchain. This is an
 exhaustive bounded check of the **real code**, not a hand model: `check_reconcile_presence.cpp`
-constructs `DeviceStatus` values, passes them through the real `ObservationFromLegacy`, and calls
-`Reconciler::Reconcile` for every generated sequence.
+constructs `DeviceObservation` values and calls `Reconciler::Reconcile` for every generated
+sequence.
 
 Scope of the exhaustive enumeration:
 
@@ -108,14 +108,12 @@ Covered code:
   `SnapshotFromObservation`.
 - `src/reconcile.h`: `DeviceObservation`, `DeviceSnapshot`, `Reconciler`, `ReconcileChangeKind`.
 - `src/identity.h` / `src/identity.cpp`: `MakeIdentity` and the identity fields used for keys.
-- `src/legacy_observations.h` / `src/legacy_observations.cpp`: `ObservationFromLegacy` (the
-  harness builds observations through it).
-- `src/devices.h`: `DeviceStatus` / `DeviceKind`.
+- `src/devices.h`: `DeviceStatus` / `DeviceKind` (snapshot display fields).
 
 Before acting on a change, check whether the covered code moved after the sync commit:
 
 ```bash
-git diff --stat a3fa14e..HEAD -- src/reconcile.cpp src/reconcile.h src/identity.cpp src/identity.h src/legacy_observations.cpp src/legacy_observations.h src/devices.h
+git diff --stat a3fa14e..HEAD -- src/reconcile.cpp src/reconcile.h src/identity.cpp src/identity.h src/devices.h
 ```
 
 If that output is non-empty, read the diff. If it changes the covered presence/identity

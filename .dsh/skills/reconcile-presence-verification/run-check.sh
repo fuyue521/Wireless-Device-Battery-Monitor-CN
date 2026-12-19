@@ -13,6 +13,6 @@ mkdir -p build
 "$cxx" --version | head -n 1
 "$cxx" -std=c++17 -O2 -Wall -Wextra -Wno-missing-field-initializers \
     "$skill_dir/check_reconcile_presence.cpp" \
-    src/identity.cpp src/reconcile.cpp src/legacy_observations.cpp \
+    src/identity.cpp src/reconcile.cpp \
     -o "$out"
 "$out"

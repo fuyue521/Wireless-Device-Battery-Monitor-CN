@@ -88,27 +88,32 @@ int PollWgi(PollContext& ctx, int& thirdParty) {
             ABI::Windows::System::Power::BatteryStatus st = ABI::Windows::System::Power::BatteryStatus_NotPresent;
             report->get_Status(&st);
             if (f > 0 && st != ABI::Windows::System::Power::BatteryStatus_NotPresent) {
-                DeviceStatus s;
-                s.key = L"xbox:" + Hex4(pid) + L":" + std::to_wstring(i);
-                s.name = L"Xbox controller";
+                DeviceObservation o;
+                o.identity.source = DeviceSource::Builtin;
+                o.identity.vid = vid;
+                o.identity.pid = pid;
+                o.identity.instance = std::to_wstring(i);
+                o.identity.legacyKey = L"xbox:" + Hex4(pid) + L":" + std::to_wstring(i);
+                o.name = L"Xbox controller";
                 IRawGameController2* raw2 = nullptr;
                 if (SUCCEEDED(raw->QueryInterface(__uuidof(IRawGameController2), (void**)&raw2)) && raw2) {
                     HSTRING dn = nullptr;
                     if (SUCCEEDED(raw2->get_DisplayName(&dn)) && dn) {
                         UINT32 len = 0;
                         const wchar_t* p = WindowsGetStringRawBuffer(dn, &len);
-                        if (p && len) s.name.assign(p, len);
+                        if (p && len) o.name.assign(p, len);
                         WindowsDeleteString(dn);
                     }
                     Release(raw2);
                 }
                 // GIP reports a generic "Xbox One Game Controller" for third-party pads.
-                if (vid == 0x3537) s.name = L"GameSir controller";
-                s.kind = DeviceKind::Gamepad;
-                s.via = L"Xbox Wireless / Bluetooth";
-                s.percent = Clamp100(r * 100 / f);
-                s.charging = st == ABI::Windows::System::Power::BatteryStatus_Charging;
-                ctx.Add(s, vid, pid);
+                if (vid == 0x3537) o.name = L"GameSir controller";
+                o.kind = DeviceKind::Gamepad;
+                o.via = L"Xbox Wireless / Bluetooth";
+                o.percent = Clamp100(r * 100 / f);
+                o.charging = st == ABI::Windows::System::Power::BatteryStatus_Charging;
+                ctx.Add(o);
+                ctx.Claim(vid, pid);  // probe-avoidance for later fallbacks
                 added++;
                 if (vid != 0x045E) thirdParty++;
             }
@@ -148,7 +153,9 @@ const XInputApi& LoadXInput() {
 void PollXInput(PollContext& ctx) {
     // An Xbox controller on Bluetooth may already be listed with a real percentage.
     bool btXbox = false;
-    for (auto& s : ctx.out) btXbox |= s.via == L"Bluetooth" && s.name.find(L"Xbox") != std::wstring::npos;
+    for (const auto& o : ctx.observations)
+        btXbox |= o.identity.source == DeviceSource::Bluetooth && o.via == L"Bluetooth" &&
+                  o.name.find(L"Xbox") != std::wstring::npos;
     int thirdParty = 0;
     int precise = btXbox ? 0 : PollWgi(ctx, thirdParty);
     // GameSir pads answer XInput's headset query with their own battery ("Full") even with nothing
@@ -185,18 +192,20 @@ void PollXInput(PollContext& ctx) {
                 // controllers are powered by the controller, so a mirrored answer is not a headset.
                 if (hasPad && bi.BatteryType == pad.BatteryType && bi.BatteryLevel == pad.BatteryLevel) continue;
             }
-            DeviceStatus s;
-            s.key = L"xinput:" + std::to_wstring(user) + L":" + std::to_wstring(type);
-            s.name = type == BATTERY_DEVTYPE_GAMEPAD ? L"Xbox controller " + std::to_wstring(user + 1) : L"Xbox headset";
-            s.kind = type == BATTERY_DEVTYPE_GAMEPAD ? DeviceKind::Gamepad : DeviceKind::Headset;
-            s.via = L"Xbox Wireless";
+            DeviceObservation o;
+            o.identity.source = DeviceSource::Builtin;
+            o.identity.instance = L"xinput:" + std::to_wstring(user) + L":" + std::to_wstring(type);
+            o.identity.legacyKey = L"xinput:" + std::to_wstring(user) + L":" + std::to_wstring(type);
+            o.name = type == BATTERY_DEVTYPE_GAMEPAD ? L"Xbox controller " + std::to_wstring(user + 1) : L"Xbox headset";
+            o.kind = type == BATTERY_DEVTYPE_GAMEPAD ? DeviceKind::Gamepad : DeviceKind::Headset;
+            o.via = L"Xbox Wireless";
             switch (bi.BatteryLevel) {
-                case BATTERY_LEVEL_EMPTY:  s.percent = 5;   s.levelText = L"Empty";  break;
-                case BATTERY_LEVEL_LOW:    s.percent = 25;  s.levelText = L"Low";    break;
-                case BATTERY_LEVEL_MEDIUM: s.percent = 60;  s.levelText = L"Medium"; break;
-                default:                   s.percent = 100; s.levelText = L"Full";   break;
+                case BATTERY_LEVEL_EMPTY:  o.percent = 5;   o.levelText = L"Empty";  break;
+                case BATTERY_LEVEL_LOW:    o.percent = 25;  o.levelText = L"Low";    break;
+                case BATTERY_LEVEL_MEDIUM: o.percent = 60;  o.levelText = L"Medium"; break;
+                default:                   o.percent = 100; o.levelText = L"Full";   break;
             }
-            ctx.out.push_back(s);
+            ctx.Add(o);
         }
     }
 }

@@ -6,7 +6,6 @@
 
 #include "../src/devices.h"
 #include "../src/identity.h"
-#include "../src/legacy_observations.h"
 #include "../src/reconcile.h"
 
 static int failures = 0;
@@ -294,12 +293,14 @@ int main() {
                "the trusted pass removes devices that reached two misses");
     }
 
-    // The transition adapter keeps every display field and the legacy key as an opaque hint;
-    // a one-shot reconcile is the `--list` path and preserves order and keys while collapsing
-    // duplicates with the same legacy key.
+    // One-shot reconciliation is the `--list` path: it keeps every display field, preserves
+    // order and compatibility keys, and collapses duplicate observations with the same key.
     {
-        DeviceStatus legacy;
-        legacy.key = L"vendor:0001";
+        DeviceObservation legacy;
+        legacy.identity.source = DeviceSource::Builtin;
+        legacy.identity.vid = 0x1234;
+        legacy.identity.pid = 0x5678;
+        legacy.identity.legacyKey = L"vendor:0001";
         legacy.name = L"Legacy Device";
         legacy.via = L"USB cable";
         legacy.kind = DeviceKind::Keyboard;
@@ -311,24 +312,16 @@ int main() {
         legacy.connected = true;
         legacy.millivolts = 3900;
         legacy.graceSec = 600;
-        legacy.vid = 0x1234;
-        legacy.pid = 0x5678;
-        auto o = ObservationFromLegacy(legacy);
-        Expect(o.identity.legacyKey == L"vendor:0001" && o.identity.source == DeviceSource::Unknown,
+        Expect(IdentityMatchesKey(MakeIdentity(legacy.identity), L"vendor:0001"),
                "legacy key becomes an opaque compatibility hint");
-        Expect(o.name == legacy.name && o.via == legacy.via && o.kind == legacy.kind &&
-                   o.percent == legacy.percent && o.detail == legacy.detail && o.levelText == legacy.levelText &&
-                   o.charging == legacy.charging && o.asleep == legacy.asleep && o.connected == legacy.connected &&
-                   o.millivolts == legacy.millivolts && o.graceSec == legacy.graceSec &&
-                   o.identity.vid == legacy.vid && o.identity.pid == legacy.pid,
-               "transition adapter preserves every display field");
 
         auto second = legacy;
-        second.key = L"vendor:0002";
+        second.identity.legacyKey = L"vendor:0002";
+        second.identity.pid = 0x5679;
         second.name = L"Other Device";
         auto dup = legacy;
         dup.percent = 55;
-        auto result = ReconcileOnce(ObservationsFromLegacy({ legacy, second, dup }), 1000);
+        auto result = ReconcileOnce({ legacy, second, dup }, 1000);
         Expect(result.snapshots.size() == 2, "`--list` path collapses duplicate legacy keys");
         if (result.snapshots.size() == 2) {
             Expect(result.snapshots[0].identity.key == L"vendor:0001", "`--list` keeps the first row's key and place");
