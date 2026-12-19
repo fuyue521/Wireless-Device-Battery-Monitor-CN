@@ -125,71 +125,77 @@ int main() {
     // Normal reply: 95 %, on battery (data[33] = 0x5F as captured on the K99 V3).
     auto ctx = Poll({ { Reply(0x04) }, { Reply(0x05, 95) } });
     assert(writes.size() == 2 && writes[0] == baseReq && writes[1] == profileReq);
-    assert(ctx.out.size() == 1);
-    assert(ctx.out[0].percent == 95 && !ctx.out[0].charging && !ctx.out[0].asleep);
-    assert(ctx.out[0].kind == DeviceKind::Keyboard);
-    assert(ctx.out[0].name == L"MCHOSE K99 V3 2.4G");
-    assert(ctx.out[0].key == L"mchose-glw:3033");
-    assert(ctx.out[0].via == L"2.4 GHz receiver");
-    assert(ctx.out[0].graceSec > 0);
+    assert(ctx.observations.size() == 1);
     assert(ctx.IsClaimed(0x3837, 0x3033));
+    {
+        const auto& o = ctx.observations[0];
+        assert(o.identity.source == DeviceSource::Builtin);
+        assert(o.identity.vid == 0x3837 && o.identity.pid == 0x3033);
+        assert(o.identity.legacyKey == L"mchose-glw:3033" && !o.identity.instance.empty());
+        assert(ctx.IsInstanceClaimed(o.identity.instance));
+        assert(o.percent == 95 && !o.charging && !o.asleep);
+        assert(o.kind == DeviceKind::Keyboard);
+        assert(o.name == L"MCHOSE K99 V3 2.4G");
+        assert(o.via == L"2.4 GHz receiver");
+        assert(o.graceSec > 0);
+    }
 
     // data[10] is a constant 0x64 and must not be read as the level.
     {
         std::vector<BYTE> r = Reply(0x05, 42);
         r[8 + 10] = 0x64;
         ctx = Poll({ { Reply(0x04) }, { r } });
-        assert(ctx.out.size() == 1 && ctx.out[0].percent == 42);
+        assert(ctx.observations.size() == 1 && ctx.observations[0].percent == 42);
     }
 
     // Bit 7 of data[33] is the charging flag; the low 7 bits stay the level.
     ctx = Poll({ { Reply(0x04) }, { Reply(0x05, 100, true) } });
-    assert(ctx.out.size() == 1 && ctx.out[0].percent == 100 && ctx.out[0].charging);
+    assert(ctx.observations.size() == 1 && ctx.observations[0].percent == 100 && ctx.observations[0].charging);
 
     // Unrelated reports are skipped until the matching reply arrives.
     std::vector<BYTE> noise(65, 0x11);
     ctx = Poll({ { Reply(0x04) }, { noise, Reply(0x05, 61) } });
-    assert(ctx.out.size() == 1 && ctx.out[0].percent == 61);
+    assert(ctx.observations.size() == 1 && ctx.observations[0].percent == 61);
 
     // A reply to another command, or with another length or offset, is not accepted.
     ctx = Poll({ { Reply(0x04) }, { Reply(0x06, 80) } });
-    assert(ctx.out.empty() && !ctx.IsClaimed(0x3837, 0x3033));
+    assert(ctx.observations.empty() && !ctx.IsClaimed(0x3837, 0x3033) && ctx.claimedInstances.empty());
     ctx = Poll({ { Reply(0x04) }, { Reply(0x05, 80, false, 32) } });
-    assert(ctx.out.empty());
+    assert(ctx.observations.empty());
     ctx = Poll({ { Reply(0x04) }, { Reply(0x05, 80, false, 56, 7) } });
-    assert(ctx.out.empty());
+    assert(ctx.observations.empty());
 
     // Keyboard asleep: the receiver answers nothing at all, not even the base block.
     ctx = Poll({});
-    assert(ctx.out.empty() && !ctx.IsClaimed(0x3837, 0x3033));
+    assert(ctx.observations.empty() && !ctx.IsClaimed(0x3837, 0x3033) && ctx.claimedInstances.empty());
 
     // Base block answers but the profile block does not: nothing usable, nothing claimed.
     ctx = Poll({ { Reply(0x04) } });
-    assert(ctx.out.empty() && !ctx.IsClaimed(0x3837, 0x3033));
+    assert(ctx.observations.empty() && !ctx.IsClaimed(0x3837, 0x3033));
 
     // An unpopulated profile block (level 0) is not reported as 0 %.
     ctx = Poll({ { Reply(0x04) }, { Reply(0x05, 0) } });
-    assert(ctx.out.empty());
+    assert(ctx.observations.empty());
 
     // Exact matching: another PID, the silent vendor collection, a shorter report and a
     // differently branded receiver on the same PID are never probed.
     auto ok_script = [] { return std::vector<std::vector<std::vector<BYTE>>>{ { Reply(0x04) }, { Reply(0x05, 80) } }; };
     ctx = Poll(ok_script(), { Collection(0x1014) });
-    assert(opens == 0 && writes.empty() && ctx.out.empty());
+    assert(opens == 0 && writes.empty() && ctx.observations.empty());
     ctx = Poll(ok_script(), { Collection(0x3033, 0xFF31, 0x0074) });
-    assert(opens == 0 && writes.empty() && ctx.out.empty());
+    assert(opens == 0 && writes.empty() && ctx.observations.empty());
     ctx = Poll(ok_script(), { Collection(0x3033, 0x0001, 0x0000, 16) });
-    assert(opens == 0 && writes.empty() && ctx.out.empty());
+    assert(opens == 0 && writes.empty() && ctx.observations.empty());
     {
         HidColl other = Collection();
         other.product = L"2.4G Wireless Receiver";
         ctx = Poll(ok_script(), { other });
-        assert(opens == 0 && writes.empty() && ctx.out.empty());
+        assert(opens == 0 && writes.empty() && ctx.observations.empty());
     }
 
     // With the silent vendor collection listed first, only 0001:0000 is used.
     ctx = Poll(ok_script(), { Collection(0x3033, 0xFF31, 0x0074), Collection() });
-    assert(opens == 1 && ctx.out.size() == 1 && ctx.out[0].percent == 80);
+    assert(opens == 1 && ctx.observations.size() == 1 && ctx.observations[0].percent == 80);
 
     // Already claimed by another driver: untouched.
     {
@@ -200,13 +206,13 @@ int main() {
         claimed.colls = { Collection() };
         claimed.Claim(0x3837, 0x3033);
         PollMchoseGlw(claimed);
-        assert(opens == 0 && writes.empty() && claimed.out.empty());
+        assert(opens == 0 && writes.empty() && claimed.observations.empty());
     }
 
     // Open failure (another program holds the collection): no device, no crash.
     openOk = false;
     ctx = Poll(ok_script());
-    assert(ctx.out.empty() && writes.empty());
+    assert(ctx.observations.empty() && writes.empty());
     openOk = true;
 
     // Same receiver, but the collection has no interrupt OUT pipe (the case the USBPcap trace shows:
@@ -216,15 +222,37 @@ int main() {
     ctx = Poll({ { Reply(0x04) }, { Reply(0x05, 92, true) } });
     assert(fallbacks == 2 && fallbackFrames.size() == 2);
     assert(fallbackFrames[0] == baseReq && fallbackFrames[1] == profileReq);
-    assert(ctx.out.size() == 1 && ctx.out[0].percent == 92 && ctx.out[0].charging);
+    assert(ctx.observations.size() == 1 && ctx.observations[0].percent == 92 && ctx.observations[0].charging);
     assert(ctx.IsClaimed(0x3837, 0x3033));
 
     // Control-pipe fallback with a sleeping keyboard: the SET_REPORT is never answered, so nothing is
     // reported and nothing is claimed - the same outcome as the silent Write path.
     ctx = Poll({});
     assert(fallbacks == 1);
-    assert(ctx.out.empty() && !ctx.IsClaimed(0x3837, 0x3033));
+    assert(ctx.observations.empty() && !ctx.IsClaimed(0x3837, 0x3033));
     writeOk = true;
+
+    // Two identical receivers: each one is polled and reported with its own instance hint; the
+    // shared legacy key stays the same.
+    {
+        HidColl a = Collection(), b = Collection();
+        a.path = L"\\\\?\\hid#vid_3837&pid_3033&mi_01&col01#7&11111111&0&0000#{guid}";
+        b.path = L"\\\\?\\hid#vid_3837&pid_3033&mi_01&col01#7&22222222&0&0000#{guid}";
+        ctx = Poll({ { Reply(0x04) }, { Reply(0x05, 95) }, { Reply(0x04) }, { Reply(0x05, 42, true) } }, { a, b });
+        assert(ctx.observations.size() == 2);
+        assert(writes.size() == 4 && fallbacks == 0);
+        assert(ctx.observations[0].percent == 95 && !ctx.observations[0].charging);
+        assert(ctx.observations[1].percent == 42 && ctx.observations[1].charging);
+        for (const auto& o : ctx.observations) {
+            assert(o.identity.source == DeviceSource::Builtin);
+            assert(o.identity.vid == 0x3837 && o.identity.pid == 0x3033);
+            assert(o.identity.legacyKey == L"mchose-glw:3033" && !o.identity.instance.empty());
+            assert(o.graceSec == 1800);
+            assert(ctx.IsInstanceClaimed(o.identity.instance));
+        }
+        assert(ctx.observations[0].identity.instance != ctx.observations[1].identity.instance);
+        assert(ctx.IsClaimed(0x3837, 0x3033));
+    }
 
     std::puts("mchose_glw driver test passed");
     return 0;

@@ -11,6 +11,8 @@
 // Link 390 (0B0E:2E51) with an Evolve3 75.
 #include "drivers.h"
 
+#include <algorithm>
+#include <cwctype>
 #include <map>
 
 namespace {
@@ -52,44 +54,86 @@ std::wstring HeadsetName(HidDev& d) {
     return w;
 }
 
+// Stable key of the physical dongle a collection belongs to: strips interface/collection numbers
+// from a standard HID path so several collections of one dongle group together while two identical
+// dongles stay apart. Paths of another shape are used verbatim.
+std::wstring PhysicalDeviceKey(const HidColl& c) {
+    std::wstring p = c.path;
+    for (auto& ch : p) ch = (wchar_t)towlower(ch);
+    size_t a = p.find(L'#');
+    size_t b = a == std::wstring::npos ? a : p.find(L'#', a + 1);
+    size_t e = b == std::wstring::npos ? b : p.find(L'#', b + 1);
+    if (e == std::wstring::npos) return p;
+    std::wstring hw = p.substr(a + 1, b - a - 1), inst = p.substr(b + 1, e - b - 1);
+    size_t cut = hw.find(L"&mi_");
+    size_t col = hw.find(L"&col");
+    if (col != std::wstring::npos && (cut == std::wstring::npos || col < cut)) cut = col;
+    if (cut != std::wstring::npos) hw.erase(cut);
+    size_t amp = inst.rfind(L'&');
+    if (amp != std::wstring::npos) inst.erase(amp);
+    return hw + L"#" + inst;
+}
+
 }  // namespace
 
 void PollJabra(PollContext& ctx) {
     // Headset name per dongle: asked once while connected (a failed ask caches the generic name),
     // forgotten when the headset goes offline so a newly paired headset is picked up.
-    static std::map<USHORT, std::wstring> names;
+    static std::map<std::wstring, std::wstring> names;
     // Link 380a / 380c and 390 USB-A / USB-C, UC and MS variants (product ids from Jabra Direct's
     // DeviceInfo.xml; all share the dongle at GNP address 1 and the same firmware generation).
     for (USHORT pid : { 0x24C7, 0x24C8, 0x24C9, 0x24CA, 0x24E9, 0x2E50, 0x2E51, 0x2E56, 0x2E57 }) {
         if (ctx.IsClaimed(kJabra, pid)) continue;
+        // Each dongle exposes its own FF00 collection, so every group is a separate instance.
+        struct Group { std::wstring key; std::vector<const HidColl*> colls; };
+        std::vector<Group> groups;
         for (const HidColl* c : ctx.Find(kJabra, pid, [](const HidColl& c) {
                  return c.page() == 0xFF00 && c.outLen() >= 64 && c.inLen() >= 64;
              })) {
-            HidDev d;
-            if (!d.Open(*c)) continue;
-            std::vector<BYTE> p;
-            Reply rep = Query(d, kHeadset, 0x12, 0x02, p, 700);
-            if (rep == Reply::None || (rep == Reply::Ok && p.size() < 2)) continue;
-            DeviceStatus s;
-            s.key = L"jabra:" + Hex4(pid);
-            s.kind = DeviceKind::Headset;
-            s.via = L"Jabra Link dongle";
-            if (rep == Reply::Ok) {
-                s.percent = p[1] <= 100 ? p[1] : -1;
-                s.charging = (p[0] & 0x01) != 0;
-                if (!names.count(pid)) {
-                    std::wstring n = HeadsetName(d);
-                    names[pid] = n.empty() ? L"Jabra headset" : n;
-                }
-                s.name = names[pid];
-            } else {
-                s.connected = false;  // NAK: dongle present, headset off or out of range
-                auto it = names.find(pid);
-                s.name = it != names.end() ? it->second : L"Jabra headset";
-                names.erase(pid);
-            }
-            ctx.Add(s, kJabra, pid);
-            break;
+            std::wstring key = PhysicalDeviceKey(*c);
+            auto it = std::find_if(groups.begin(), groups.end(), [&](const Group& g) { return g.key == key; });
+            if (it == groups.end()) groups.push_back({ key, { c } });
+            else it->colls.push_back(c);
         }
+        bool any = false;
+        for (const Group& group : groups) {
+            std::wstring instance = Hex4(kJabra) + L":" + Hex4(pid) + L":" + group.key;
+            if (ctx.IsInstanceClaimed(instance)) continue;
+            Reply rep = Reply::None;
+            std::vector<BYTE> p;
+            HidDev d;
+            for (const HidColl* c : group.colls) {
+                if (!d.Open(*c)) continue;
+                p.clear();
+                rep = Query(d, kHeadset, 0x12, 0x02, p, 700);
+                if (rep != Reply::None && (rep != Reply::Ok || p.size() >= 2)) break;
+            }
+            if (rep == Reply::None || (rep == Reply::Ok && p.size() < 2)) continue;
+            DeviceObservation o;
+            o.identity.source = DeviceSource::Builtin;
+            o.identity.vid = kJabra;
+            o.identity.pid = pid;
+            o.identity.instance = instance;
+            o.identity.legacyKey = L"jabra:" + Hex4(pid);
+            o.kind = DeviceKind::Headset;
+            o.via = L"Jabra Link dongle";
+            if (rep == Reply::Ok) {
+                o.percent = p[1] <= 100 ? p[1] : -1;
+                o.charging = (p[0] & 0x01) != 0;
+                if (!names.count(instance)) {
+                    std::wstring n = HeadsetName(d);
+                    names[instance] = n.empty() ? L"Jabra headset" : n;
+                }
+                o.name = names[instance];
+            } else {
+                o.connected = false;  // NAK: dongle present, headset off or out of range
+                auto it = names.find(instance);
+                o.name = it != names.end() ? it->second : L"Jabra headset";
+                names.erase(instance);
+            }
+            ctx.Add(o, instance);
+            any = true;
+        }
+        if (any) ctx.Claim(kJabra, pid);
     }
 }

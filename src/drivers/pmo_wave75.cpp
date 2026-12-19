@@ -80,16 +80,21 @@ void PollPmoWave75(PollContext& ctx)
             if (!ok || reply.size() < 10)
                 continue;
 
-            DeviceStatus s;
-            s.key = L"pmo:" + Hex4(kDonglePid);  // same entry whether connected over USB cable or 2.4 GHz receiver
-            s.name = L"PMOKEY WAVE 75";
-            s.via = ep.wired ? L"USB cable" : L"2.4 GHz receiver";
-            s.kind = DeviceKind::Keyboard;
-            s.percent = Clamp100(reply[8]);
-            s.charging = reply[9] != 0 || (ep.wired && s.percent < 100);
-            s.graceSec = 1800;  // keep last reading dimmed if the keyboard sleeps
-            s.vid = kVid;
-            ctx.Add(s, kVid, ep.pid);
+            // Same single entry whether connected over USB cable or the 2.4 GHz receiver, so the
+            // observation stays single-instance and keeps the existing "pmo:3002" key.
+            DeviceObservation o;
+            o.identity.source = DeviceSource::Builtin;
+            o.identity.vid = kVid;
+            o.identity.pid = ep.pid;
+            o.identity.legacyKey = L"pmo:" + Hex4(kDonglePid);
+            o.name = L"PMOKEY WAVE 75";
+            o.via = ep.wired ? L"USB cable" : L"2.4 GHz receiver";
+            o.kind = DeviceKind::Keyboard;
+            o.percent = Clamp100(reply[8]);
+            o.charging = reply[9] != 0 || (ep.wired && o.percent < 100);
+            o.graceSec = 1800;  // keep last reading dimmed if the keyboard sleeps
+            ctx.Add(o);
+            ctx.Claim(kVid, ep.pid);
             if (ep.wired)
                 ctx.Claim(kVid, kDonglePid);  // suppress silent 2.4 GHz receiver while plugged in
             return;

@@ -53,13 +53,24 @@ std::vector<BYTE> NotLinked() {
     return r;
 }
 
-PollContext Poll(std::vector<std::vector<BYTE>> replies, const HidColl& c = Collection()) {
+PollContext PollMulti(std::vector<std::vector<BYTE>> replies, std::vector<HidColl> colls) {
     pending = std::move(replies);
     writes = 0;
     PollContext ctx;
-    ctx.colls = { c };
+    ctx.colls = std::move(colls);
     PollMchoseModern(ctx);
     return ctx;
+}
+
+PollContext Poll(std::vector<std::vector<BYTE>> replies, const HidColl& c = Collection()) {
+    return PollMulti(std::move(replies), { c });
+}
+
+// Two identical receivers have distinct HID collection paths.
+HidColl Receiver(const std::wstring& instance, USHORT pid = 0x1014, USHORT page = 0xFF01) {
+    HidColl c = Collection(pid, page);
+    c.path = L"\\\\?\\hid#vid_3837&pid_" + Hex4(pid) + L"&mi_02&col01#" + instance + L"&0&0000#{guid}";
+    return c;
 }
 }  // namespace
 
@@ -99,20 +110,26 @@ int Clamp100(int v) { return v < 0 ? 0 : (v > 100 ? 100 : v); }
 
 int main() {
     auto ctx = Poll({ Reply(2, 0, 29) });
-    assert(ctx.out.size() == 1 && ctx.IsClaimed(0x3837, 0x1014));
-    const auto& s = ctx.out[0];
-    assert(s.percent == 29 && s.connected && !s.charging && !s.asleep);
-    assert(s.name == L"MCHOSE K7 V2 Ultra+" && s.key == L"mchose:3837:1014");
-    assert(s.kind == DeviceKind::Mouse && s.via == L"2.4 GHz receiver" && s.graceSec == 1800);
+    assert(ctx.observations.size() == 1 && ctx.IsClaimed(0x3837, 0x1014));
+    {
+        const auto& o = ctx.observations[0];
+        assert(o.percent == 29 && o.connected && !o.charging && !o.asleep);
+        assert(o.name == L"MCHOSE K7 V2 Ultra+" && o.identity.legacyKey == L"mchose:3837:1014");
+        assert(o.identity.source == DeviceSource::Builtin);
+        assert(o.identity.vid == 0x3837 && o.identity.pid == 0x1014);
+        assert(!o.identity.instance.empty() && ctx.IsInstanceClaimed(o.identity.instance));
+        assert(o.kind == DeviceKind::Mouse && o.via == L"2.4 GHz receiver" && o.graceSec == 1800);
+    }
     assert(writes == 1);  // one reply is enough, no retries
 
     ctx = Poll({ Reply(2, 1, 100) });
-    assert(ctx.out.size() == 1 && ctx.out[0].percent == 100 && ctx.out[0].charging);
+    assert(ctx.observations.size() == 1 && ctx.observations[0].percent == 100 && ctx.observations[0].charging);
 
     // Mouse switched off: the receiver answers, but without battery data.
     ctx = Poll({ NotLinked() });
-    assert(ctx.out.size() == 1 && ctx.IsClaimed(0x3837, 0x1014));
-    assert(ctx.out[0].asleep && !ctx.out[0].charging && ctx.out[0].percent == -1);
+    assert(ctx.observations.size() == 1 && ctx.IsClaimed(0x3837, 0x1014));
+    assert(ctx.observations[0].asleep && !ctx.observations[0].charging && ctx.observations[0].percent == -1);
+    assert(ctx.observations[0].identity.legacyKey == L"mchose:3837:1014" && ctx.observations[0].graceSec == 1800);
     assert(writes == 1);
 
     // The 0x13 echo frame the receiver emits after an unrelated write carries no battery either.
@@ -123,11 +140,11 @@ int main() {
     echo[3] = 0x01;
     echo[8] = 0xFF;
     ctx = Poll({ echo, Reply(2, 0, 31) });
-    assert(ctx.out.size() == 1 && ctx.out[0].percent == 31);
+    assert(ctx.observations.size() == 1 && ctx.observations[0].percent == 31);
 
     // Silence: three attempts, then nothing is reported or claimed.
     ctx = Poll({});
-    assert(ctx.out.empty() && ctx.claimed.empty() && writes == 3);
+    assert(ctx.observations.empty() && ctx.claimed.empty() && ctx.claimedInstances.empty() && writes == 3);
 
     // Corrupted frames are not trusted.
     auto fixChecksum = [](std::vector<BYTE>& r) {
@@ -146,28 +163,64 @@ int main() {
     shortData[3] = 12;
     fixChecksum(shortData);
     ctx = Poll({ badChecksum, badPercent, badVendor, badReport });
-    assert(ctx.out.empty() && ctx.claimed.empty() && writes == 3);
+    assert(ctx.observations.empty() && ctx.claimed.empty() && ctx.claimedInstances.empty() && writes == 3);
 
     // A frame too short to hold the 14-byte payload means "not linked", like the 0xFF answer.
     ctx = Poll({ shortData });
-    assert(ctx.out.size() == 1 && ctx.out[0].asleep && ctx.out[0].percent == -1);
+    assert(ctx.observations.size() == 1 && ctx.observations[0].asleep && ctx.observations[0].percent == -1);
 
     // Only the vendor collections of the documented receivers are opened.
     int before = opens;
     ctx = Poll({}, Collection(0x1012, 0xFF00));   // MagDock: a different product
-    assert(ctx.out.empty() && opens == before);
+    assert(ctx.observations.empty() && opens == before);
     ctx = Poll({}, Collection(0x1014, 0x0001));   // mouse collection, not the vendor one
-    assert(ctx.out.empty() && opens == before);
+    assert(ctx.observations.empty() && opens == before);
     ctx = Poll({}, Collection(0x1014, 0xFF01, 63, 64));  // too short to hold the frame
-    assert(ctx.out.empty() && opens == before);
+    assert(ctx.observations.empty() && opens == before);
     ctx = Poll({}, Collection(0x1014, 0xFF01, 64, 20));  // reply cannot be read
-    assert(ctx.out.empty() && opens == before);
+    assert(ctx.observations.empty() && opens == before);
 
     // The other receivers M HUB groups with this one, and the FF0B collection, are accepted too.
     ctx = Poll({ Reply(2, 0, 45) }, Collection(0x1018, 0xFF0B));
-    assert(ctx.out.size() == 1 && ctx.out[0].percent == 45 && ctx.out[0].key == L"mchose:3837:1018");
+    assert(ctx.observations.size() == 1 && ctx.observations[0].percent == 45 &&
+           ctx.observations[0].identity.legacyKey == L"mchose:3837:1018" &&
+           ctx.observations[0].identity.pid == 0x1018);
     ctx = Poll({ Reply(2, 0, 45) }, Collection(0x102D, 0xFF0B));
-    assert(ctx.out.size() == 1 && ctx.out[0].key == L"mchose:3837:102D");
+    assert(ctx.observations.size() == 1 && ctx.observations[0].identity.legacyKey == L"mchose:3837:102D" &&
+           ctx.observations[0].identity.pid == 0x102D);
+
+    // One receiver exposing both FF01 and FF0B collections is one physical device and one row.
+    {
+        HidColl a = Receiver(L"7&11111111", 0x1014, 0xFF01), b = Receiver(L"7&11111111", 0x1014, 0xFF0B);
+        b.caps.UsagePage = 0xFF0B;
+        a.path = L"\\\\?\\hid#vid_3837&pid_1014&mi_02&col01#7&11111111&0&0000#{guid}";
+        b.path = L"\\\\?\\hid#vid_3837&pid_1014&mi_02&col02#7&11111111&0&0000#{guid}";
+        int before = opens;
+        ctx = PollMulti({ Reply(2, 0, 37) }, { a, b });
+        assert(ctx.observations.size() == 1 && ctx.observations[0].percent == 37);
+        assert(writes == 1 && opens == before + 1);
+        assert(ctx.observations[0].identity.legacyKey == L"mchose:3837:1014" &&
+               !ctx.observations[0].identity.instance.empty());
+    }
+
+    // Two identical receivers: both are reported with distinct instance hints and one shared
+    // legacy model key.
+    {
+        int before = opens;
+        ctx = PollMulti({ Reply(2, 0, 29), Reply(2, 1, 55) },
+                        { Receiver(L"7&11111111"), Receiver(L"7&22222222") });
+        assert(ctx.observations.size() == 2 && writes == 2 && opens == before + 2);
+        assert(ctx.observations[0].percent == 29 && !ctx.observations[0].charging);
+        assert(ctx.observations[1].percent == 55 && ctx.observations[1].charging);
+        for (const auto& o : ctx.observations) {
+            assert(o.identity.source == DeviceSource::Builtin);
+            assert(o.identity.vid == 0x3837 && o.identity.pid == 0x1014);
+            assert(o.identity.legacyKey == L"mchose:3837:1014" && !o.identity.instance.empty());
+            assert(o.graceSec == 1800 && ctx.IsInstanceClaimed(o.identity.instance));
+        }
+        assert(ctx.observations[0].identity.instance != ctx.observations[1].identity.instance);
+        assert(ctx.IsClaimed(0x3837, 0x1014));
+    }
 
     puts("MCHOSE modern driver tests passed");
 }

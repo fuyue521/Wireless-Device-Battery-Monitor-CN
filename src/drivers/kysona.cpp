@@ -74,6 +74,10 @@ std::wstring CleanName(std::wstring n, USHORT vid, USHORT pid) {
 
 void PollKysona(PollContext& ctx) {
     std::vector<std::wstring> seenNames;
+    // Kysona only exposes the model name, not a per-device id: one mouse on its cable and dongle
+    // shows up under two products with the same name, which cannot be told apart from two
+    // identical mice. Keep the existing single-instance, name-deduplicated behavior.
+    std::vector<DeviceObservation> found;
     for (USHORT vendor : { (USHORT)0x3554, (USHORT)0x373B, (USHORT)0x3770, (USHORT)0x33E4, (USHORT)0x3710, (USHORT)0x35BB }) {
         for (auto [vid, pid] : ctx.Products(vendor)) {
             // ATK N9 Pro / N9 Ultra headsets speak a serial protocol (atk_serial.cpp); never send
@@ -93,45 +97,51 @@ void PollKysona(PollContext& ctx) {
                 HidDev d;
                 if (!d.Open(*c)) continue;
                 std::vector<BYTE> r;
-                DeviceStatus s;
+                DeviceObservation o;
+                o.identity.source = DeviceSource::Builtin;
+                o.identity.vid = vid;
+                o.identity.pid = pid;
                 bool answered = false;
                 if (Query(d, 0x03, r)) {
                     answered = true;
-                    s.connected = r[6] != 0;
+                    o.connected = r[6] != 0;
                 }
-                if ((!answered || s.connected) && Query(d, 0x04, r)) {
+                if ((!answered || o.connected) && Query(d, 0x04, r)) {
                     answered = true;
-                    s.connected = true;
-                    if (r[6] <= 100) s.percent = r[6];
-                    s.charging = r[7] != 0;
-                    s.millivolts = (r[8] << 8) | r[9];
-                } else if (answered && s.connected) {
-                    s.asleep = true;  // the receiver says online but the mouse did not answer: keep the last value
+                    o.connected = true;
+                    if (r[6] <= 100) o.percent = r[6];
+                    o.charging = r[7] != 0;
+                    o.millivolts = (r[8] << 8) | r[9];
+                } else if (answered && o.connected) {
+                    o.asleep = true;  // the receiver says online but the mouse did not answer: keep the last value
                 }
                 if (!answered) continue;
-                if (!s.connected) {
+                if (!o.connected) {
                     ctx.Claim(vid, pid);
                     break;
                 }
-                s.key = L"kysona:" + Hex4(vid) + L":" + Hex4(pid);
-                s.name = CleanName(HidProduct(*c), vid, pid);
-                s.kind = KindFromCollections(ctx.colls, vid, pid);
-                if (s.kind == DeviceKind::Other) s.kind = DeviceKind::Mouse;
-                s.via = IsCable(vid, pid) ? L"USB cable" : L"2.4 GHz receiver";
-                s.graceSec = 1800;
+                o.identity.legacyKey = L"kysona:" + Hex4(vid) + L":" + Hex4(pid);
+                o.name = CleanName(HidProduct(*c), vid, pid);
+                o.kind = KindFromCollections(ctx.colls, vid, pid);
+                if (o.kind == DeviceKind::Other) o.kind = DeviceKind::Mouse;
+                o.via = IsCable(vid, pid) ? L"USB cable" : L"2.4 GHz receiver";
+                o.graceSec = 1800;
                 // A mouse plugged in for charging can show up twice (cable + dongle); keep one.
                 bool dup = false;
-                for (auto& n : seenNames) dup |= n == s.name;
+                for (auto& n : seenNames) dup |= n == o.name;
                 if (dup) {
                     ctx.Claim(vid, pid);
-                    for (auto& o : ctx.out)
-                        if (o.name == s.name && s.charging) o.charging = true;
+                    if (o.charging)
+                        for (auto& f : found)
+                            if (f.name == o.name) f.charging = true;
                 } else {
-                    seenNames.push_back(s.name);
-                    ctx.Add(s, vid, pid);
+                    seenNames.push_back(o.name);
+                    found.push_back(o);
+                    ctx.Claim(vid, pid);
                 }
                 break;
             }
         }
     }
+    for (const auto& o : found) ctx.Add(o);
 }

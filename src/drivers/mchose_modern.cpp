@@ -22,6 +22,9 @@
 // and report 0x4D, which the 0x1014 receiver does not expose through the feature-report path.
 #include "drivers.h"
 
+#include <algorithm>
+#include <cwctype>
+
 namespace {
 
 const USHORT kVid = 0x3837;
@@ -36,6 +39,26 @@ BYTE Xor(const std::vector<BYTE>& b, size_t from, size_t to) {  // both ends inc
     BYTE x = 0;
     for (size_t i = from; i <= to && i < b.size(); i++) x ^= b[i];
     return x;
+}
+
+// Stable key of the physical device a collection belongs to: strips the interface/collection
+// numbers from a standard HID path so several collections of one receiver group together while
+// two identical receivers stay apart. Paths of another shape are used verbatim.
+std::wstring PhysicalDeviceKey(const HidColl& c) {
+    std::wstring p = c.path;
+    for (auto& ch : p) ch = (wchar_t)towlower(ch);
+    size_t a = p.find(L'#');
+    size_t b = a == std::wstring::npos ? a : p.find(L'#', a + 1);
+    size_t e = b == std::wstring::npos ? b : p.find(L'#', b + 1);
+    if (e == std::wstring::npos) return p;
+    std::wstring hw = p.substr(a + 1, b - a - 1), inst = p.substr(b + 1, e - b - 1);
+    size_t cut = hw.find(L"&mi_");
+    size_t col = hw.find(L"&col");
+    if (col != std::wstring::npos && (cut == std::wstring::npos || col < cut)) cut = col;
+    if (cut != std::wstring::npos) hw.erase(cut);
+    size_t amp = inst.rfind(L'&');
+    if (amp != std::wstring::npos) inst.erase(amp);
+    return hw + L"#" + inst;
 }
 
 // Returns 1 for a status frame, 0 for a valid frame that says the mouse is not linked, -1 otherwise.
@@ -61,53 +84,74 @@ int ParseInfo(const std::vector<BYTE>& r, int& percent, bool& charging) {
 
 void PollMchoseModern(PollContext& ctx) {
     for (USHORT pid : kReceivers) {
+        bool pidAny = false;
+        // One receiver may expose the request on FF01 or FF0B; group its collections so it is
+        // reported once, and keep two identical receivers as two instances.
+        struct Group { std::wstring key; std::vector<const HidColl*> colls; };
+        std::vector<Group> groups;
         for (const HidColl* c : ctx.Find(kVid, pid, [](const HidColl& c) {
                  return (c.page() == 0xFF01 || c.page() == 0xFF0B) && c.outLen() >= 64 && c.inLen() >= 21;
              })) {
-            HidDev d;
-            if (!d.Open(*c)) continue;
-            d.Flush();
-            int state = -1, percent = -1;
-            bool charging = false;
-            for (int attempt = 0; attempt < 3 && state < 0; attempt++) {
-                if (attempt) Sleep(150);
-                std::vector<BYTE> req(c->outLen(), 0);
-                req[0] = kReport;
-                req[1] = 0x01;
-                req[2] = 0x01;  // read
-                req[4] = (BYTE)(kCmdDeviceInfo & 0xFF);
-                req[5] = (BYTE)(kCmdDeviceInfo >> 8);
-                req[kData] = Xor(req, 2, 7);
-                if (!d.Write(req)) continue;
-                ULONGLONG end = GetTickCount64() + 1000;
-                std::vector<BYTE> r;
-                while ((LONGLONG)end - (LONGLONG)GetTickCount64() > 0) {
-                    int left = (int)((LONGLONG)end - (LONGLONG)GetTickCount64());
-                    int n = d.Read(r, left);
-                    if (n < 0) break;
-                    int st = ParseInfo(r, percent, charging);
-                    if (st >= 0) {
-                        state = st;
-                        break;
+            std::wstring key = PhysicalDeviceKey(*c);
+            auto it = std::find_if(groups.begin(), groups.end(), [&](const Group& g) { return g.key == key; });
+            if (it == groups.end()) groups.push_back({ key, { c } });
+            else it->colls.push_back(c);
+        }
+        for (const Group& group : groups) {
+            std::wstring instance = Hex4(kVid) + L":" + Hex4(pid) + L":" + group.key;
+            if (ctx.IsInstanceClaimed(instance)) continue;
+            for (const HidColl* c : group.colls) {
+                HidDev d;
+                if (!d.Open(*c)) continue;
+                d.Flush();
+                int state = -1, percent = -1;
+                bool charging = false;
+                for (int attempt = 0; attempt < 3 && state < 0; attempt++) {
+                    if (attempt) Sleep(150);
+                    std::vector<BYTE> req(c->outLen(), 0);
+                    req[0] = kReport;
+                    req[1] = 0x01;
+                    req[2] = 0x01;  // read
+                    req[4] = (BYTE)(kCmdDeviceInfo & 0xFF);
+                    req[5] = (BYTE)(kCmdDeviceInfo >> 8);
+                    req[kData] = Xor(req, 2, 7);
+                    if (!d.Write(req)) continue;
+                    ULONGLONG end = GetTickCount64() + 1000;
+                    std::vector<BYTE> r;
+                    while ((LONGLONG)end - (LONGLONG)GetTickCount64() > 0) {
+                        int left = (int)((LONGLONG)end - (LONGLONG)GetTickCount64());
+                        int n = d.Read(r, left);
+                        if (n < 0) break;
+                        int st = ParseInfo(r, percent, charging);
+                        if (st >= 0) {
+                            state = st;
+                            break;
+                        }
                     }
                 }
+                if (state < 0) continue;
+                DeviceObservation o;
+                o.identity.source = DeviceSource::Builtin;
+                o.identity.vid = kVid;
+                o.identity.pid = pid;
+                o.identity.instance = instance;
+                o.identity.legacyKey = L"mchose:" + Hex4(kVid) + L":" + Hex4(pid);
+                o.name = HidProduct(*c);
+                if (o.name.empty()) o.name = L"MCHOSE mouse";
+                o.kind = DeviceKind::Mouse;
+                o.via = L"2.4 GHz receiver";
+                o.graceSec = 1800;
+                if (state == 1) {
+                    o.percent = Clamp100(percent);
+                    o.charging = charging;
+                } else {
+                    o.asleep = true;
+                }
+                ctx.Add(o, instance);
+                pidAny = true;
+                break;
             }
-            if (state < 0) continue;
-            DeviceStatus s;
-            s.key = L"mchose:" + Hex4(kVid) + L":" + Hex4(pid);
-            s.name = HidProduct(*c);
-            if (s.name.empty()) s.name = L"MCHOSE mouse";
-            s.kind = DeviceKind::Mouse;
-            s.via = L"2.4 GHz receiver";
-            s.graceSec = 1800;
-            if (state == 1) {
-                s.percent = Clamp100(percent);
-                s.charging = charging;
-            } else {
-                s.asleep = true;
-            }
-            ctx.Add(s, kVid, pid);
-            break;
         }
+        if (pidAny) ctx.Claim(kVid, pid);
     }
 }

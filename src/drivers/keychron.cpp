@@ -23,6 +23,9 @@
 // github.com/ky0209/NapeBar. The same request works on the Nape Pro's own USB cable PID (3434:0440).
 #include "drivers.h"
 
+#include <algorithm>
+#include <cwctype>
+
 namespace {
 
 void SetChecksum(std::vector<BYTE>& payload) {  // payload = 64 bytes without the report id
@@ -39,6 +42,48 @@ std::wstring CleanName(std::wstring n) {
 }  // namespace
 
 namespace {
+
+constexpr USHORT kKeychronVid = 0x3434;
+
+// Stable key of the physical device a collection belongs to: strips interface/collection numbers
+// from a standard HID path so several collections of one receiver/mouse group together while two
+// identical receivers stay apart. Paths of another shape are used verbatim.
+std::wstring PhysicalDeviceKey(const HidColl& c) {
+    std::wstring p = c.path;
+    for (auto& ch : p) ch = (wchar_t)towlower(ch);
+    size_t a = p.find(L'#');
+    size_t b = a == std::wstring::npos ? a : p.find(L'#', a + 1);
+    size_t e = b == std::wstring::npos ? b : p.find(L'#', b + 1);
+    if (e == std::wstring::npos) return p;
+    std::wstring hw = p.substr(a + 1, b - a - 1), inst = p.substr(b + 1, e - b - 1);
+    size_t cut = hw.find(L"&mi_");
+    size_t col = hw.find(L"&col");
+    if (col != std::wstring::npos && (cut == std::wstring::npos || col < cut)) cut = col;
+    if (cut != std::wstring::npos) hw.erase(cut);
+    size_t amp = inst.rfind(L'&');
+    if (amp != std::wstring::npos) inst.erase(amp);
+    return hw + L"#" + inst;
+}
+
+struct DeviceGroup {
+    std::wstring key;
+    std::vector<const HidColl*> colls;
+};
+
+std::vector<DeviceGroup> GroupCollections(const std::vector<const HidColl*>& colls) {
+    std::vector<DeviceGroup> groups;
+    for (const HidColl* c : colls) {
+        std::wstring key = PhysicalDeviceKey(*c);
+        auto it = std::find_if(groups.begin(), groups.end(), [&](const DeviceGroup& g) { return g.key == key; });
+        if (it == groups.end()) groups.push_back({ key, { c } });
+        else it->colls.push_back(c);
+    }
+    return groups;
+}
+
+std::wstring DeviceInstance(USHORT vid, USHORT pid, const std::wstring& key) {
+    return Hex4(vid) + L":" + Hex4(pid) + L":" + key;
+}
 
 // Sends [cmd][00][81][sub] and waits up to 600 ms for a reply starting with cmd whose byte 3 is sub.
 bool Query(HidDev& d, BYTE cmd, std::vector<BYTE>& r, BYTE sub = 0x01) {
@@ -88,31 +133,70 @@ bool RawQuery(HidDev& d, std::initializer_list<BYTE> cmd, std::vector<BYTE>& r) 
 
 // Nape Pro trackball, on the Link-KM receiver or on its USB cable.
 void PollNape(PollContext& ctx) {
-    for (USHORT pid : {kLinkKm, kNapeUsb}) {
-        for (const HidColl* c : ctx.Find(0x3434, pid, [](const HidColl& c) { return c.page() == 0xFF60 && c.usage() == 0x61 && c.outLen() == 33; })) {
+    auto predicate = [](const HidColl& c) { return c.page() == 0xFF60 && c.usage() == 0x61 && c.outLen() == 33; };
+    // A receiver lists the trackball in a slot; the cable is only used when no receiver reported it,
+    // so the cable and receiver links of one Nape stay a single row (old "keychron:nape" key).
+    bool anyDongle = false;
+    for (const DeviceGroup& group : GroupCollections(ctx.Find(kKeychronVid, kLinkKm, predicate))) {
+        std::wstring instance = DeviceInstance(kKeychronVid, kLinkKm, group.key);
+        if (ctx.IsInstanceClaimed(instance)) continue;
+        for (const HidColl* c : group.colls) {
             HidDev d;
             if (!d.Open(*c)) continue;
             std::vector<BYTE> r;
-            if (pid == kLinkKm) {
-                // Only ask when a Nape Pro sits in a receiver slot and is connected.
-                if (!RawQuery(d, {0xB2}, r) || r.size() < 17) continue;
-                bool connected = false;
-                for (int off : {2, 7, 12})
-                    if (((r[off + 2] << 8) | r[off + 3]) == kNapeInSlot) connected = r[off + 4] == 1;
-                if (!connected) continue;
-            }
+            // Only ask when a Nape Pro sits in a receiver slot and is connected.
+            if (!RawQuery(d, {0xB2}, r) || r.size() < 17) continue;
+            bool connected = false;
+            for (int off : {2, 7, 12})
+                if (((r[off + 2] << 8) | r[off + 3]) == kNapeInSlot) connected = r[off + 4] == 1;
+            if (!connected) continue;
             if (!RawQuery(d, {0xA7, 0x31}, r) || r[2] > 100) continue;
-            DeviceStatus s;
-            s.key = L"keychron:nape";
-            s.name = L"Keychron Nape Pro";
-            s.kind = DeviceKind::Mouse;
-            s.via = pid == kLinkKm ? L"2.4 GHz receiver" : L"USB cable";
-            s.percent = r[2];
-            s.charging = r[3] != 0;
-            ctx.Add(s, 0x3434, pid);
-            return;
+            DeviceObservation o;
+            o.identity.source = DeviceSource::Builtin;
+            o.identity.vid = kKeychronVid;
+            o.identity.pid = kLinkKm;
+            o.identity.instance = instance;
+            o.identity.legacyKey = L"keychron:nape";
+            o.name = L"Keychron Nape Pro";
+            o.kind = DeviceKind::Mouse;
+            o.via = L"2.4 GHz receiver";
+            o.percent = r[2];
+            o.charging = r[3] != 0;
+            ctx.Add(o, instance);
+            anyDongle = true;
+            break;
         }
     }
+    if (anyDongle) {
+        ctx.Claim(kKeychronVid, kLinkKm);
+        return;
+    }
+    bool anyCable = false;
+    for (const DeviceGroup& group : GroupCollections(ctx.Find(kKeychronVid, kNapeUsb, predicate))) {
+        std::wstring instance = DeviceInstance(kKeychronVid, kNapeUsb, group.key);
+        if (ctx.IsInstanceClaimed(instance)) continue;
+        for (const HidColl* c : group.colls) {
+            HidDev d;
+            if (!d.Open(*c)) continue;
+            std::vector<BYTE> r;
+            if (!RawQuery(d, {0xA7, 0x31}, r) || r[2] > 100) continue;
+            DeviceObservation o;
+            o.identity.source = DeviceSource::Builtin;
+            o.identity.vid = kKeychronVid;
+            o.identity.pid = kNapeUsb;
+            o.identity.instance = instance;
+            o.identity.legacyKey = L"keychron:nape";
+            o.name = L"Keychron Nape Pro";
+            o.kind = DeviceKind::Mouse;
+            o.via = L"USB cable";
+            o.percent = r[2];
+            o.charging = r[3] != 0;
+            ctx.Add(o, instance);
+            anyCable = true;
+            break;
+        }
+    }
+    if (anyCable) ctx.Claim(kKeychronVid, kNapeUsb);
 }
 
 // Product ids the 4K Link reports for its paired mouse (Launcher's productFirmware table).
@@ -154,28 +238,42 @@ std::wstring LegacyName(USHORT pid) {
 
 void PollLegacy(PollContext& ctx) {
     for (USHORT rpid : {kLegacyA, kLegacyC}) {
-        for (const HidColl* c : ctx.Find(0x3434, rpid, [](const HidColl& c) { return c.page() == 0x8C && c.featLen() >= 16; })) {
-            HidDev d;
-            if (!d.Open(*c) && !d.OpenFeatureOnly(*c)) continue;
-            if (!d.SetFeature({kLegacyReport, kLegacyStatus})) continue;
-            std::vector<BYTE> r;
-            bool got = false;
-            for (int i = 0; i < 5 && !got; i++) {  // the reply is usually there at once; give the mouse up to ~200 ms
-                Sleep(40);
-                got = d.GetFeature(kLegacyReport, r) && r.size() >= 13 && r[0] == kLegacyReport && r[1] == kLegacyStatus;
+        bool any = false;
+        // Each 1K receiver is a separate physical device; two identical receivers are two instances.
+        for (const DeviceGroup& group : GroupCollections(ctx.Find(kKeychronVid, rpid, [](const HidColl& c) {
+                 return c.page() == 0x8C && c.featLen() >= 16;
+             }))) {
+            std::wstring instance = DeviceInstance(kKeychronVid, rpid, group.key);
+            if (ctx.IsInstanceClaimed(instance)) continue;
+            for (const HidColl* c : group.colls) {
+                HidDev d;
+                if (!d.Open(*c) && !d.OpenFeatureOnly(*c)) continue;
+                if (!d.SetFeature({kLegacyReport, kLegacyStatus})) continue;
+                std::vector<BYTE> r;
+                bool got = false;
+                for (int i = 0; i < 5 && !got; i++) {  // the reply is usually there at once; give the mouse up to ~200 ms
+                    Sleep(40);
+                    got = d.GetFeature(kLegacyReport, r) && r.size() >= 13 && r[0] == kLegacyReport && r[1] == kLegacyStatus;
+                }
+                if (!got || r[2] != 0x01 || (USHORT)(r[4] | (r[5] << 8)) != kKeychronVid || r[11] > 100) continue;
+                USHORT mpid = (USHORT)(r[6] | (r[7] << 8));
+                DeviceObservation o;
+                o.identity.source = DeviceSource::Builtin;
+                o.identity.vid = kKeychronVid;
+                o.identity.pid = rpid;
+                o.identity.instance = instance;
+                o.identity.legacyKey = L"keychron:" + Hex4(mpid);
+                o.name = LegacyName(mpid);
+                o.kind = DeviceKind::Mouse;
+                o.via = L"2.4 GHz receiver";
+                o.percent = r[11];
+                o.charging = r[12] == 0x01;
+                ctx.Add(o, instance);
+                any = true;
+                break;
             }
-            if (!got || r[2] != 0x01 || (USHORT)(r[4] | (r[5] << 8)) != 0x3434 || r[11] > 100) continue;
-            USHORT mpid = (USHORT)(r[6] | (r[7] << 8));
-            DeviceStatus s;
-            s.key = L"keychron:" + Hex4(mpid);
-            s.name = LegacyName(mpid);
-            s.kind = DeviceKind::Mouse;
-            s.via = L"2.4 GHz receiver";
-            s.percent = r[11];
-            s.charging = r[12] == 0x01;
-            ctx.Add(s, 0x3434, rpid);
-            break;
         }
+        if (any) ctx.Claim(kKeychronVid, rpid);
     }
 }
 
@@ -184,54 +282,74 @@ void PollLegacy(PollContext& ctx) {
 void PollKeychron(PollContext& ctx) {
     PollNape(ctx);
     PollLegacy(ctx);
-    for (auto [vid, pid] : ctx.Products(0x3434)) {
-        for (const HidColl* c : ctx.Find(vid, pid, [](const HidColl& c) { return c.page() >= 0xFF00 && c.outLen() == 65 && c.inLen() == 65; })) {
-            HidDev d;
-            if (!d.Open(*c)) continue;
-            std::vector<BYTE> r, r1;
-            int percent = -1;
-            bool charging = false, wireless = true;
-            bool got1 = Query(d, 0x01, r1);
-            USHORT tag = got1 ? (USHORT)(r1[6] | (r1[7] << 8)) : 0;
-            if (got1 && c->page() == 0xFF0A && c->usage() == 0x01 && tag != 0x3434 && tag != 0x362D) {
-                // 4K mouse on the 4K Link receiver (Launcher protocol "4k"); the 8K layout does not apply.
-                if (!Query(d, 0x41, r) || r[6] < 1 || r[6] > 100) continue;
-                DeviceStatus s;
-                s.key = L"keychron:" + Hex4(pid);
-                s.name = CleanName(HidProduct(*c));
-                std::vector<BYTE> st;
-                if (Query(d, 0x40, st, 0x00)) {
-                    const wchar_t* n = Name4k((USHORT)(st[4] | (st[5] << 8)));
-                    if (n) s.name = n;
+    for (auto [vid, pid] : ctx.Products(kKeychronVid)) {
+        bool any = false;
+        // Each receiver or cable is its own physical device; group its vendor collections and
+        // report every instance, so a second receiver of the same model is not skipped.
+        for (const DeviceGroup& group : GroupCollections(ctx.Find(vid, pid, [](const HidColl& c) {
+                 return c.page() >= 0xFF00 && c.outLen() == 65 && c.inLen() == 65;
+             }))) {
+            std::wstring instance = DeviceInstance(vid, pid, group.key);
+            if (ctx.IsInstanceClaimed(instance)) continue;
+            for (const HidColl* c : group.colls) {
+                HidDev d;
+                if (!d.Open(*c)) continue;
+                std::vector<BYTE> r, r1;
+                int percent = -1;
+                bool charging = false, wireless = true;
+                bool got1 = Query(d, 0x01, r1);
+                USHORT tag = got1 ? (USHORT)(r1[6] | (r1[7] << 8)) : 0;
+                if (got1 && c->page() == 0xFF0A && c->usage() == 0x01 && tag != 0x3434 && tag != 0x362D) {
+                    // 4K mouse on the 4K Link receiver (Launcher protocol "4k"); the 8K layout does not apply.
+                    if (!Query(d, 0x41, r) || r[6] < 1 || r[6] > 100) continue;
+                    DeviceObservation o;
+                    o.identity.source = DeviceSource::Builtin;
+                    o.identity.vid = vid;
+                    o.identity.pid = pid;
+                    o.identity.instance = instance;
+                    o.identity.legacyKey = L"keychron:" + Hex4(pid);
+                    o.name = CleanName(HidProduct(*c));
+                    std::vector<BYTE> st;
+                    if (Query(d, 0x40, st, 0x00)) {
+                        const wchar_t* n = Name4k((USHORT)(st[4] | (st[5] << 8)));
+                        if (n) o.name = n;
+                    }
+                    o.kind = DeviceKind::Mouse;
+                    o.via = L"2.4 GHz receiver";
+                    o.percent = r[6];
+                    o.charging = r[5] != 0;
+                    ctx.Add(o, instance);
+                    any = true;
+                    break;
                 }
-                s.kind = DeviceKind::Mouse;
-                s.via = L"2.4 GHz receiver";
-                s.percent = r[6];
-                s.charging = r[5] != 0;
-                ctx.Add(s, vid, pid);
+                if (got1 && tag == 0x3434 && r1[11] <= 100) {
+                    percent = r1[11];  // M4 and other mice on the classic protocol: the reply carries the vendor id
+                    charging = r1[10] != 0;
+                } else if (Query(d, 0x41, r) && r[10] <= 3 && r[11] <= 100) {
+                    percent = r[11];  // 8K mouse on its receiver
+                    charging = r[10] == 1;
+                } else if (got1 && r1[10] <= 3 && r1[11] >= 1 && r1[11] <= 100 && r1[5] >= 1 && r1[5] <= 8) {
+                    percent = r1[11];  // 8K mouse on the USB cable (no bit 6); byte 5 = highest polling rate level
+                    charging = r1[10] == 1;
+                    wireless = false;
+                }
+                if (percent < 0) continue;
+                DeviceObservation o;
+                o.identity.source = DeviceSource::Builtin;
+                o.identity.vid = vid;
+                o.identity.pid = pid;
+                o.identity.instance = instance;
+                o.identity.legacyKey = L"keychron:" + Hex4(pid);
+                o.name = CleanName(HidProduct(*c));
+                o.kind = DeviceKind::Mouse;
+                o.via = wireless ? L"2.4 GHz receiver" : L"USB cable";
+                o.percent = percent;
+                o.charging = charging;
+                ctx.Add(o, instance);
+                any = true;
                 break;
             }
-            if (got1 && tag == 0x3434 && r1[11] <= 100) {
-                percent = r1[11];  // M4 and other mice on the classic protocol: the reply carries the vendor id
-                charging = r1[10] != 0;
-            } else if (Query(d, 0x41, r) && r[10] <= 3 && r[11] <= 100) {
-                percent = r[11];  // 8K mouse on its receiver
-                charging = r[10] == 1;
-            } else if (got1 && r1[10] <= 3 && r1[11] >= 1 && r1[11] <= 100 && r1[5] >= 1 && r1[5] <= 8) {
-                percent = r1[11];  // 8K mouse on the USB cable (no bit 6); byte 5 = highest polling rate level
-                charging = r1[10] == 1;
-                wireless = false;
-            }
-            if (percent < 0) continue;
-            DeviceStatus s;
-            s.key = L"keychron:" + Hex4(pid);
-            s.name = CleanName(HidProduct(*c));
-            s.kind = DeviceKind::Mouse;
-            s.via = wireless ? L"2.4 GHz receiver" : L"USB cable";
-            s.percent = percent;
-            s.charging = charging;
-            ctx.Add(s, vid, pid);
-            break;
         }
+        if (any) ctx.Claim(vid, pid);
     }
 }

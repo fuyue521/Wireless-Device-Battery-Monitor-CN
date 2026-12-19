@@ -18,6 +18,10 @@ void PollPlayStation(PollContext& ctx) {
     for (const auto& c : ctx.colls) {
         if (c.vid != 0x054C || !(IsDs4(c.pid) || IsDualSense(c.pid))) continue;
         if (c.page() != 0x01 || c.usage() != 0x05) continue;  // the gamepad collection
+        // The gamepad collection path is stable per controller, so two same-model controllers
+        // (or the same controller on USB and Bluetooth) stay separate instances.
+        std::wstring instance = Hex4(c.vid) + L":" + Hex4(c.pid) + L":" + c.path;
+        if (ctx.IsInstanceClaimed(instance)) continue;
         HidDev d;
         if (!d.Open(c)) continue;
         bool bt = c.inLen() > 64;
@@ -51,16 +55,20 @@ void PollPlayStation(PollContext& ctx) {
             }
         }
         if (!found) continue;
-        DeviceStatus s;
+        DeviceObservation o;
+        o.identity.source = DeviceSource::Builtin;
+        o.identity.vid = c.vid;
+        o.identity.pid = c.pid;
+        o.identity.instance = instance;
         UINT h = 2166136261u;
         for (wchar_t ch : c.path) { h ^= ch; h *= 16777619u; }
-        s.key = L"ps:" + Hex4(c.pid) + L":" + std::to_wstring(h);
-        s.name = IsDs4(c.pid) ? L"DualShock 4" : c.pid == 0x0DF2 ? L"DualSense Edge" : L"DualSense";
-        s.kind = DeviceKind::Gamepad;
-        s.via = bt ? L"Bluetooth" : (c.pid == 0x0BA0 ? L"Wireless adapter" : L"USB cable");
-        s.percent = pct;
-        s.charging = charging;
-        ctx.out.push_back(s);
+        o.identity.legacyKey = L"ps:" + Hex4(c.pid) + L":" + std::to_wstring(h);
+        o.name = IsDs4(c.pid) ? L"DualShock 4" : c.pid == 0x0DF2 ? L"DualSense Edge" : L"DualSense";
+        o.kind = DeviceKind::Gamepad;
+        o.via = bt ? L"Bluetooth" : (c.pid == 0x0BA0 ? L"Wireless adapter" : L"USB cable");
+        o.percent = pct;
+        o.charging = charging;
+        ctx.Add(o, instance);
         ctx.Claim(c.vid, c.pid);
     }
 }

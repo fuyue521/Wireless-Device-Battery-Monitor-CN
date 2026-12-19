@@ -9,6 +9,9 @@
 // dongles get a generic name.
 #include "drivers.h"
 
+#include <algorithm>
+#include <cwctype>
+
 namespace {
 
 const wchar_t* ModelName(USHORT vid, USHORT pid) {
@@ -54,40 +57,81 @@ bool IsCable(USHORT vid, USHORT pid) {
     }
 }
 
+// Stable key of the physical device a collection belongs to: strips interface/collection numbers
+// from a standard HID path so several collections of one mouse group together while two identical
+// dongles stay apart. Paths of another shape are used verbatim.
+std::wstring PhysicalDeviceKey(const HidColl& c) {
+    std::wstring p = c.path;
+    for (auto& ch : p) ch = (wchar_t)towlower(ch);
+    size_t a = p.find(L'#');
+    size_t b = a == std::wstring::npos ? a : p.find(L'#', a + 1);
+    size_t e = b == std::wstring::npos ? b : p.find(L'#', b + 1);
+    if (e == std::wstring::npos) return p;
+    std::wstring hw = p.substr(a + 1, b - a - 1), inst = p.substr(b + 1, e - b - 1);
+    size_t cut = hw.find(L"&mi_");
+    size_t col = hw.find(L"&col");
+    if (col != std::wstring::npos && (cut == std::wstring::npos || col < cut)) cut = col;
+    if (cut != std::wstring::npos) hw.erase(cut);
+    size_t amp = inst.rfind(L'&');
+    if (amp != std::wstring::npos) inst.erase(amp);
+    return hw + L"#" + inst;
+}
+
 }  // namespace
 
 void PollLamzu(PollContext& ctx) {
     for (USHORT vendor : { (USHORT)0x373E, (USHORT)0x37B0 }) {
         for (auto [vid, pid] : ctx.Products(vendor)) {
+            // One vendor collection per dongle: group any extra collections of the same physical
+            // mouse and report every physical device (two identical dongles are two instances).
+            struct Group { std::wstring key; std::vector<const HidColl*> colls; };
+            std::vector<Group> groups;
             for (const HidColl* c : ctx.Find(vid, pid, [](const HidColl& c) { return c.featLen() == 65; })) {
-                HidDev d;
-                if (!d.OpenFeatureOnly(*c)) continue;
-                std::vector<BYTE> req(65, 0);  // [0] = report id 0
-                req[3] = 0x02;
-                req[4] = 0x02;
-                req[6] = 0x83;
-                if (!d.SetFeature(req)) continue;
-                Sleep(100);
-                std::vector<BYTE> r;
-                if (!d.GetFeature(0x00, r) || r.size() < 10) continue;
-                int chg, pct;
-                if (r[1] == 0xA1 && r[4] == 0x02 && r[6] == 0x83) { chg = r[7]; pct = r[8]; }
-                else if (r[0] == 0xA1 && r[3] == 0x02 && r[5] == 0x83) { chg = r[6]; pct = r[7]; }
-                else continue;
-                if (pct > 100) continue;
-                DeviceStatus s;
-                s.key = L"lamzu:" + Hex4(vid) + L":" + Hex4(pid);
-                const wchar_t* name = ModelName(vid, pid);
-                s.name = name ? name : L"LAMZU wireless mouse";
-                s.kind = DeviceKind::Mouse;
-                bool cable = IsCable(vid, pid);
-                s.via = cable ? L"USB cable" : L"2.4 GHz receiver";
-                s.connected = pct > 0 || cable;  // 0 from a dongle = mouse off or out of range
-                if (pct > 0) s.percent = pct;
-                s.charging = chg == 1;
-                ctx.Add(s, vid, pid);
-                break;
+                std::wstring key = PhysicalDeviceKey(*c);
+                auto it = std::find_if(groups.begin(), groups.end(), [&](const Group& g) { return g.key == key; });
+                if (it == groups.end()) groups.push_back({ key, { c } });
+                else it->colls.push_back(c);
             }
+            bool any = false;
+            for (const Group& group : groups) {
+                std::wstring instance = Hex4(vid) + L":" + Hex4(pid) + L":" + group.key;
+                if (ctx.IsInstanceClaimed(instance)) continue;
+                for (const HidColl* c : group.colls) {
+                    HidDev d;
+                    if (!d.OpenFeatureOnly(*c)) continue;
+                    std::vector<BYTE> req(65, 0);  // [0] = report id 0
+                    req[3] = 0x02;
+                    req[4] = 0x02;
+                    req[6] = 0x83;
+                    if (!d.SetFeature(req)) continue;
+                    Sleep(100);
+                    std::vector<BYTE> r;
+                    if (!d.GetFeature(0x00, r) || r.size() < 10) continue;
+                    int chg, pct;
+                    if (r[1] == 0xA1 && r[4] == 0x02 && r[6] == 0x83) { chg = r[7]; pct = r[8]; }
+                    else if (r[0] == 0xA1 && r[3] == 0x02 && r[5] == 0x83) { chg = r[6]; pct = r[7]; }
+                    else continue;
+                    if (pct > 100) continue;
+                    DeviceObservation o;
+                    o.identity.source = DeviceSource::Builtin;
+                    o.identity.vid = vid;
+                    o.identity.pid = pid;
+                    o.identity.instance = instance;
+                    o.identity.legacyKey = L"lamzu:" + Hex4(vid) + L":" + Hex4(pid);
+                    const wchar_t* name = ModelName(vid, pid);
+                    o.name = name ? name : L"LAMZU wireless mouse";
+                    o.kind = DeviceKind::Mouse;
+                    bool cable = IsCable(vid, pid);
+                    o.via = cable ? L"USB cable" : L"2.4 GHz receiver";
+                    o.connected = pct > 0 || cable;  // 0 from a dongle = mouse off or out of range
+                    if (pct > 0) o.percent = pct;
+                    o.charging = chg == 1;
+                    ctx.Add(o, instance);
+                    any = true;
+                    break;
+                }
+            }
+            if (any) ctx.Claim(vid, pid);
         }
     }
 }

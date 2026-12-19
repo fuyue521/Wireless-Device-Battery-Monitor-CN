@@ -13,20 +13,20 @@ bool IsStatusCollection(const HidColl& c, bool cable) {
            c.inLen() == 33 && c.outLen() == 33 && c.featLen() == 1001;
 }
 
-bool DecodeStatus(const std::vector<BYTE>& r, bool cable, DeviceStatus& s) {
+bool DecodeStatus(const std::vector<BYTE>& r, bool cable, DeviceObservation& o) {
     if (r.size() != kStatusLength || r[0] != 0x51 || r[1] != 0x06 ||
         r[4] != 0x8A || r[5] != 0x24 || r[6] != 0x4E || r[7] != 0xFF ||
         (r[10] & 7) != (cable ? 0 : 1)) return false;
     // The wireless link bit is clear on the cable too; the USB connection itself is authoritative there.
     bool connected = cable || (r[10] & 8) != 0;
     if (connected && (r[11] > 100 || r[12] > 1)) return false;
-    s.connected = connected;
-    s.percent = connected ? r[11] : -1;  // 0% is valid, not an offline sentinel
-    s.charging = connected && r[12] == 1;
+    o.connected = connected;
+    o.percent = connected ? r[11] : -1;  // 0% is valid, not an offline sentinel
+    o.charging = connected && r[12] == 1;
     return true;
 }
 
-bool QueryStatus(HidDev& d, bool cable, DeviceStatus& s) {
+bool QueryStatus(HidDev& d, bool cable, DeviceObservation& o) {
     std::vector<BYTE> request(kStatusLength, 0);
     request[0] = 0x51;
     request[1] = 0x06;
@@ -37,7 +37,7 @@ bool QueryStatus(HidDev& d, bool cable, DeviceStatus& s) {
     do {
         Sleep(10);
         std::vector<BYTE> r;
-        if (d.GetFeature(0x51, r) && DecodeStatus(r, cable, s)) return true;
+        if (d.GetFeature(0x51, r) && DecodeStatus(r, cable, o)) return true;
     } while (GetTickCount64() < deadline);
     return false;
 }
@@ -61,15 +61,18 @@ void PollMachenike(PollContext& ctx) {
             status.caps.FeatureReportByteLength = kStatusLength;
             HidDev d;
             if (!d.OpenFeatureOnly(status)) break;
-            DeviceStatus s;
-            if (!QueryStatus(d, cable, s)) break;
-            s.key = L"machenike:l7";  // keep the same tray entry when switching cable/receiver
-            s.name = L"Machenike L7 Arctic / L7 Mix";
-            s.kind = DeviceKind::Mouse;
-            s.via = cable ? L"USB cable" : L"2.4 GHz receiver";
-            s.graceSec = cable ? 0 : 1800;
+            DeviceObservation o;
+            o.identity.source = DeviceSource::Builtin;
+            o.identity.vid = kVendor;
+            o.identity.pid = pid;
+            o.identity.legacyKey = L"machenike:l7";  // keep the same tray entry when switching cable/receiver
+            o.name = L"Machenike L7 Arctic / L7 Mix";
+            o.kind = DeviceKind::Mouse;
+            o.via = cable ? L"USB cable" : L"2.4 GHz receiver";
+            o.graceSec = cable ? 0 : 1800;
+            if (!QueryStatus(d, cable, o)) break;
             haveCable = cable;
-            ctx.Add(s, kVendor, pid);
+            ctx.Add(o);
             break;  // one exact status collection and one bounded query per product
         }
     }

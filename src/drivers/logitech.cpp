@@ -238,11 +238,41 @@ std::wstring PhysicalKey(const HidColl& c) {
     return hw + L"#" + inst;
 }
 
+// Copies the display/presence fields of a working DeviceStatus into a structured observation while
+// keeping the old key verbatim for the transition.
+DeviceObservation MakeObservation(const DeviceStatus& s, USHORT pid, const std::wstring& instance) {
+    DeviceObservation o;
+    o.identity.source = DeviceSource::Builtin;
+    o.identity.vid = 0x046D;
+    o.identity.pid = pid;
+    o.identity.instance = instance;
+    o.identity.legacyKey = s.key;
+    o.name = s.name;
+    o.via = s.via;
+    o.kind = s.kind;
+    o.percent = s.percent;
+    o.detail = s.detail;
+    o.levelText = s.levelText;
+    o.charging = s.charging;
+    o.asleep = s.asleep;
+    o.connected = s.connected;
+    o.millivolts = s.millivolts;
+    o.graceSec = s.graceSec;
+    return o;
+}
+
 // Polls one physical device (receiver, cable or Bluetooth link) given its HID++ collections.
 // `suffix` keeps the fallback keys of identical receivers apart. Returns true if it reported a device.
 bool PollLogitechDevice(PollContext& ctx, USHORT pid, const std::vector<const HidColl*>& shorts,
                         const std::vector<const HidColl*>& longs, const std::wstring& suffix) {
     if (shorts.empty() && longs.empty()) return false;
+    // Stable per-physical-device hint (a second identical receiver has another path). When the
+    // path has no standard shape, fall back to the collection path so instances still differ.
+    const HidColl& first = longs.empty() ? *shorts[0] : *longs[0];
+    std::wstring groupKey = PhysicalKey(first);
+    if (groupKey.empty()) groupKey = first.path;
+    const std::wstring groupInstance = Hex4(0x046D) + L":" + Hex4(pid) + L":" + groupKey;
+    if (ctx.IsInstanceClaimed(groupInstance)) return false;
     Hidpp h;
     if (!h.Open(shorts.empty() ? nullptr : shorts[0], longs.empty() ? nullptr : longs[0])) return false;
 
@@ -280,10 +310,11 @@ bool PollLogitechDevice(PollContext& ctx, USHORT pid, const std::vector<const Hi
 
         int r = h.Request(idx, 0x00, 0x10 | kSwId, { 0, 0, 0x5A }, p, err, false, 400);
         bool found = false;
+        std::wstring unit;
         if (r == 1 && p.size() >= 3 && p[0] >= 2) {
             ReadNameAndType20(h, idx, s);
             found = ReadBattery20(h, idx, pid, s);
-            std::wstring unit = found ? ReadUnitId20(h, idx) : L"";
+            unit = found ? ReadUnitId20(h, idx) : L"";
             if (!unit.empty()) {
                 s.key = L"logi:unit:" + unit;
                 // Unplugging the cable hands a receiver device back to its receiver; keep the
@@ -296,10 +327,16 @@ bool PollLogitechDevice(PollContext& ctx, USHORT pid, const std::vector<const Hi
         }
         if (found) {
             if (s.kind == DeviceKind::Other) s.kind = GuessKind(s.name);
-            ctx.out.push_back(s);
+            // Each paired device (HID++ index) is its own instance; a device that reports a unit id
+            // keeps that stable physical hint across its receiver and cable links.
+            std::wstring instance = unit.empty()
+                                        ? Hex4(0x046D) + L":" + Hex4(pid) + L":" + groupKey + L":" + std::to_wstring(idx)
+                                        : Hex4(0x046D) + L":unit:" + unit;
+            ctx.Add(MakeObservation(s, pid, instance), instance);
             any = true;
         }
     }
+    if (any) ctx.ClaimInstance(groupInstance);
     return any;
 }
 

@@ -15,6 +15,9 @@
 // against a Quantum 650 Wireless on its 2.4 GHz dongle; the other models use the same code path there.
 #include "drivers.h"
 
+#include <algorithm>
+#include <cwctype>
+
 namespace {
 
 constexpr USHORT kVid = 0x0ECB;
@@ -30,6 +33,45 @@ constexpr Model kModels[] = {
     { 0x21A7, L"JBL Quantum 520X Wireless", true }, { 0x21A9, L"JBL Quantum 520X Wireless", false },
     { 0x219A, L"JBL Quantum 850 Wireless", true },  { 0x219B, L"JBL Quantum 850 Wireless", false },
 };
+
+// Stable key of the physical device a collection belongs to: strips interface/collection numbers
+// from a standard HID path so several collections of one headset group together while two
+// identical dongles stay apart. Paths of another shape are used verbatim.
+std::wstring PhysicalDeviceKey(const HidColl& c) {
+    std::wstring p = c.path;
+    for (auto& ch : p) ch = (wchar_t)towlower(ch);
+    size_t a = p.find(L'#');
+    size_t b = a == std::wstring::npos ? a : p.find(L'#', a + 1);
+    size_t e = b == std::wstring::npos ? b : p.find(L'#', b + 1);
+    if (e == std::wstring::npos) return p;
+    std::wstring hw = p.substr(a + 1, b - a - 1), inst = p.substr(b + 1, e - b - 1);
+    size_t cut = hw.find(L"&mi_");
+    size_t col = hw.find(L"&col");
+    if (col != std::wstring::npos && (cut == std::wstring::npos || col < cut)) cut = col;
+    if (cut != std::wstring::npos) hw.erase(cut);
+    size_t amp = inst.rfind(L'&');
+    if (amp != std::wstring::npos) inst.erase(amp);
+    return hw + L"#" + inst;
+}
+
+// Groups the matching collections by physical device while keeping first-seen order.
+std::vector<std::vector<const HidColl*>> DeviceGroups(const std::vector<const HidColl*>& colls) {
+    struct Group { std::wstring key; std::vector<const HidColl*> colls; };
+    std::vector<Group> groups;
+    for (const HidColl* c : colls) {
+        std::wstring key = PhysicalDeviceKey(*c);
+        auto it = std::find_if(groups.begin(), groups.end(), [&](const Group& g) { return g.key == key; });
+        if (it == groups.end()) groups.push_back({ key, { c } });
+        else it->colls.push_back(c);
+    }
+    std::vector<std::vector<const HidColl*>> out;
+    for (const Group& g : groups) out.push_back(g.colls);
+    return out;
+}
+
+std::wstring DeviceInstance(USHORT pid, const HidColl& c) {
+    return Hex4(kVid) + L":" + Hex4(pid) + L":" + PhysicalDeviceKey(c);
+}
 
 // With the headset switched off the dongle does not answer at all, so a timeout means "not there".
 bool GetBattery(HidDev& d, BYTE& info) {
@@ -56,22 +98,34 @@ bool GetBattery(HidDev& d, BYTE& info) {
 void PollQuantum350(PollContext& ctx) {
     constexpr USHORT pid = 0x206B;
     if (ctx.IsClaimed(kVid, pid)) return;
-    for (const auto* c : ctx.Find(kVid, pid, [](const HidColl& c) {
+    bool any = false;
+    // Each receiver exposes its own gamepad collection, so every physical device is an instance.
+    for (const auto& group : DeviceGroups(ctx.Find(kVid, pid, [](const HidColl& c) {
              return c.iface == 3 && c.page() == 1 && c.usage() == 0 && c.featLen() >= 2;
-         })) {
-        HidDev d;
-        BYTE linked = 0, percent = 0;
-        if (!d.OpenReadOnly(*c) || !d.GetFeatureByte(0x68, linked) || linked != 1 ||
-            !d.GetFeatureByte(0x49, percent) || percent > 100) continue;
-        DeviceStatus s;
-        s.key = L"jbl:" + Hex4(pid);
-        s.name = L"JBL Quantum 350 Wireless";
-        s.kind = DeviceKind::Headset;
-        s.via = L"2.4 GHz receiver";
-        s.percent = percent;
-        ctx.Add(s, kVid, pid);
-        break;
+         }))) {
+        std::wstring instance = DeviceInstance(pid, *group[0]);
+        if (ctx.IsInstanceClaimed(instance)) continue;
+        for (const HidColl* c : group) {
+            HidDev d;
+            BYTE linked = 0, percent = 0;
+            if (!d.OpenReadOnly(*c) || !d.GetFeatureByte(0x68, linked) || linked != 1 ||
+                !d.GetFeatureByte(0x49, percent) || percent > 100) continue;
+            DeviceObservation o;
+            o.identity.source = DeviceSource::Builtin;
+            o.identity.vid = kVid;
+            o.identity.pid = pid;
+            o.identity.instance = instance;
+            o.identity.legacyKey = L"jbl:" + Hex4(pid);
+            o.name = L"JBL Quantum 350 Wireless";
+            o.kind = DeviceKind::Headset;
+            o.via = L"2.4 GHz receiver";
+            o.percent = percent;
+            ctx.Add(o, instance);
+            any = true;
+            break;
+        }
     }
+    if (any) ctx.Claim(kVid, pid);
 }
 
 }  // namespace
@@ -80,22 +134,34 @@ void PollJbl(PollContext& ctx) {
     PollQuantum350(ctx);
     for (const Model& m : kModels) {
         if (ctx.IsClaimed(kVid, m.pid)) continue;
-        for (const HidColl* c : ctx.Find(kVid, m.pid, [](const HidColl& c) {
+        bool any = false;
+        // One FF12 vendor collection per headset: two identical dongles are two instances.
+        for (const auto& group : DeviceGroups(ctx.Find(kVid, m.pid, [](const HidColl& c) {
                  return c.page() == 0xFF12 && c.featLen() >= 11 && c.inLen() >= 16;
-             })) {
-            HidDev d;
-            if (!d.Open(*c)) continue;
-            BYTE info = 0;
-            if (!GetBattery(d, info)) continue;
-            DeviceStatus s;
-            s.key = L"jbl:" + Hex4(m.pid);
-            s.name = m.name;
-            s.kind = DeviceKind::Headset;
-            s.via = m.dongle ? L"2.4 GHz receiver" : L"USB cable";
-            s.percent = info & 0x7F;
-            s.charging = (info & 0x80) != 0;
-            ctx.Add(s, kVid, m.pid);
-            break;
+             }))) {
+            std::wstring instance = DeviceInstance(m.pid, *group[0]);
+            if (ctx.IsInstanceClaimed(instance)) continue;
+            for (const HidColl* c : group) {
+                HidDev d;
+                if (!d.Open(*c)) continue;
+                BYTE info = 0;
+                if (!GetBattery(d, info)) continue;
+                DeviceObservation o;
+                o.identity.source = DeviceSource::Builtin;
+                o.identity.vid = kVid;
+                o.identity.pid = m.pid;
+                o.identity.instance = instance;
+                o.identity.legacyKey = L"jbl:" + Hex4(m.pid);
+                o.name = m.name;
+                o.kind = DeviceKind::Headset;
+                o.via = m.dongle ? L"2.4 GHz receiver" : L"USB cable";
+                o.percent = info & 0x7F;
+                o.charging = (info & 0x80) != 0;
+                ctx.Add(o, instance);
+                any = true;
+                break;
+            }
         }
+        if (any) ctx.Claim(kVid, m.pid);
     }
 }

@@ -82,33 +82,93 @@ bool ReadUntil(HidDev& d, std::vector<BYTE>& r, int timeoutMs, Match match) {
     return false;
 }
 
+// Stable key of the physical device a collection belongs to: strips interface/collection numbers
+// from a standard HID path so several collections of one device group together while two
+// identical devices stay apart. Paths of another shape are used verbatim.
+std::wstring PhysicalDeviceKey(const HidColl& c) {
+    std::wstring p = c.path;
+    for (auto& ch : p) ch = (wchar_t)towlower(ch);
+    size_t a = p.find(L'#');
+    size_t b = a == std::wstring::npos ? a : p.find(L'#', a + 1);
+    size_t e = b == std::wstring::npos ? b : p.find(L'#', b + 1);
+    if (e == std::wstring::npos) return p;
+    std::wstring hw = p.substr(a + 1, b - a - 1), inst = p.substr(b + 1, e - b - 1);
+    size_t cut = hw.find(L"&mi_");
+    size_t col = hw.find(L"&col");
+    if (col != std::wstring::npos && (cut == std::wstring::npos || col < cut)) cut = col;
+    if (cut != std::wstring::npos) hw.erase(cut);
+    size_t amp = inst.rfind(L'&');
+    if (amp != std::wstring::npos) inst.erase(amp);
+    return hw + L"#" + inst;
+}
+
+struct DeviceGroup {
+    std::wstring key;
+    std::vector<const HidColl*> colls;
+};
+
+std::vector<DeviceGroup> GroupCollections(const std::vector<const HidColl*>& colls) {
+    std::vector<DeviceGroup> groups;
+    for (const HidColl* c : colls) {
+        std::wstring key = PhysicalDeviceKey(*c);
+        auto it = std::find_if(groups.begin(), groups.end(), [&](const DeviceGroup& g) { return g.key == key; });
+        if (it == groups.end()) groups.push_back({ key, { c } });
+        else it->colls.push_back(c);
+    }
+    return groups;
+}
+
+DeviceObservation MakeObservation(USHORT vid, USHORT pid, const std::wstring& legacyKey,
+                                  const std::wstring& instance) {
+    DeviceObservation o;
+    o.identity.source = DeviceSource::Builtin;
+    o.identity.vid = vid;
+    o.identity.pid = pid;
+    o.identity.instance = instance;
+    o.identity.legacyKey = legacyKey;
+    return o;
+}
+
 void PollMotospeed(PollContext& ctx) {
     for (USHORT pid : { (USHORT)0xFFE0, (USHORT)0xFFF2, (USHORT)0xFFF1 }) {
         if (ctx.IsClaimed(0x0BDA, pid)) continue;
-        for (const HidColl* c : ctx.Find(0x0BDA, pid, [](const HidColl& c) { return c.iface == 4 && c.outLen() >= 21; })) {
-            DeviceStatus s;
-            s.key = L"motospeed:" + Hex4(pid);
-            s.name = L"Motospeed X6";
-            s.kind = DeviceKind::Mouse;
+        bool any = false;
+        // Each receiver exposes its own interface-4 collection: report every instance.
+        for (const DeviceGroup& group : GroupCollections(ctx.Find(0x0BDA, pid, [](const HidColl& c) {
+                 return c.iface == 4 && c.outLen() >= 21;
+             }))) {
+            std::wstring instance = Hex4(0x0BDA) + L":" + Hex4(pid) + L":" + group.key;
+            if (ctx.IsInstanceClaimed(instance)) continue;
             if (pid == 0xFFF1) {  // plugged in: charging, no battery reading over the cable
-                s.via = L"USB cable";
-                s.charging = true;
-                ctx.Add(s, 0x0BDA, pid);
+                DeviceObservation o = MakeObservation(0x0BDA, pid, L"motospeed:" + Hex4(pid), instance);
+                o.name = L"Motospeed X6";
+                o.kind = DeviceKind::Mouse;
+                o.via = L"USB cable";
+                o.charging = true;
+                ctx.Add(o, instance);
+                any = true;
+                continue;
+            }
+            for (const HidColl* c : group.colls) {
+                HidDev d;
+                if (!d.Open(*c)) continue;
+                d.Flush();
+                if (!d.Write({ 0xB5, 0x06 })) continue;
+                std::vector<BYTE> r;
+                if (!ReadUntil(d, r, 1500, [](const std::vector<BYTE>& r) { return r.size() > 20 && r[0] == 0xB4; })) continue;
+                int raw = r[20];
+                DeviceObservation o = MakeObservation(0x0BDA, pid, L"motospeed:" + Hex4(pid), instance);
+                o.name = L"Motospeed X6";
+                o.kind = DeviceKind::Mouse;
+                o.via = L"2.4 GHz receiver";
+                o.charging = raw >= 128;
+                o.percent = Clamp100(o.charging ? raw - 128 : raw);
+                ctx.Add(o, instance);
+                any = true;
                 break;
             }
-            HidDev d;
-            if (!d.Open(*c)) continue;
-            d.Flush();
-            if (!d.Write({ 0xB5, 0x06 })) continue;
-            std::vector<BYTE> r;
-            if (!ReadUntil(d, r, 1500, [](const std::vector<BYTE>& r) { return r.size() > 20 && r[0] == 0xB4; })) continue;
-            int raw = r[20];
-            s.via = L"2.4 GHz receiver";
-            s.charging = raw >= 128;
-            s.percent = Clamp100(s.charging ? raw - 128 : raw);
-            ctx.Add(s, 0x0BDA, pid);
-            break;
         }
+        if (any) ctx.Claim(0x0BDA, pid);
     }
 }
 
@@ -147,8 +207,13 @@ void PollXenta(PollContext& ctx) {
     std::set<std::wstring> present;
     for (USHORT pid : pids) {
         if (ctx.IsClaimed(0x1D57, pid)) continue;
+        bool any = false;
         for (const HidColl* c : ctx.Find(0x1D57, pid, [](const HidColl& c) { return c.page() == 0x000A && c.inLen() >= 5; })) {
             present.insert(c->path);
+            // The collection path is the receiver's stable instance: two identical receivers keep
+            // separate listeners and both report.
+            std::wstring instance = Hex4(0x1D57) + L":" + Hex4(pid) + L":" + c->path;
+            if (ctx.IsInstanceClaimed(instance)) continue;
             XentaListener& l = g_xenta[c->path];
             bool fresh = !l.dev;
             if (fresh) {
@@ -202,11 +267,10 @@ void PollXenta(PollContext& ctx) {
             const XentaModel* model = nullptr;
             for (const auto& m : kXentaModels)
                 if (m.code == code) model = &m;
-            DeviceStatus s;
-            s.key = L"xenta:" + Hex4(pid);
-            s.name = model ? model->name : L"Wireless mouse";
-            s.kind = DeviceKind::Mouse;
-            s.via = cable ? L"USB cable" : L"2.4 GHz receiver";
+            DeviceObservation o = MakeObservation(0x1D57, pid, L"xenta:" + Hex4(pid), instance);
+            o.name = model ? model->name : L"Wireless mouse";
+            o.kind = DeviceKind::Mouse;
+            o.via = cable ? L"USB cable" : L"2.4 GHz receiver";
             bool agreed = l.prev == l.last;
             // ARDOR Fury V2 shares the FA60 receiver with other Xenta devices, but
             // broadcasts 03 00 40 33 07 for 50% and 03 00 40 73 08 for
@@ -215,32 +279,33 @@ void PollXenta(PollContext& ctx) {
                 ? ArdorFuryV2Percent(l.last.data(), l.last.size()) : -1;
             const bool delux = pid == 0xFA65 && (code == 0x30 || code == 0x50);
             if (delux) {
-                if (st == 0x02) s.percent = 100;
+                if (st == 0x02) o.percent = 100;
                 else if (st == 0x03) {
-                    s.charging = true;
-                    if (level <= 100) s.percent = level;
+                    o.charging = true;
+                    if (level <= 100) o.percent = level;
                 } else if (agreed && st == 0x01 && level >= 1 && level <= 100) {
-                    s.percent = level;
+                    o.percent = level;
                 }
             } else if (ardorPct >= 0) {
-                s.name = L"ARDOR GAMING Fury V2";
-                if (ardorActive) s.percent = l.ardorConfirmed;
+                o.name = L"ARDOR GAMING Fury V2";
+                if (ardorActive) o.percent = l.ardorConfirmed;
                 // While a tier changes, show the last confirmed value instead
                 // of flashing `asleep`. New tier is committed after 2 reports.
             } else if (cable || st == 0x02 || st == 0x03) {
-                s.charging = true;  // the level is frozen on external power
-                if (st == 0x02 && !cable) s.percent = 100;
+                o.charging = true;  // the level is frozen on external power
+                if (st == 0x02 && !cable) o.percent = 100;
             } else if (agreed) {
                 if (model && model->tens) {
-                    if (level >= 1 && level <= 10) s.percent = level * 10;
+                    if (level >= 1 && level <= 10) o.percent = level * 10;
                 } else if (st == 0x01 && level >= 1 && level <= 100) {
-                    s.percent = level;
+                    o.percent = level;
                 }
             }
-            if (s.percent < 0 && !s.charging) s.asleep = true;  // shown with the last known value
-            ctx.Add(s, 0x1D57, pid);
-            break;
+            if (o.percent < 0 && !o.charging) o.asleep = true;  // shown with the last known value
+            ctx.Add(o, instance);
+            any = true;
         }
+        if (any) ctx.Claim(0x1D57, pid);
     }
     for (auto it = g_xenta.begin(); it != g_xenta.end();)  // forget receivers that were unplugged
         it = present.count(it->first) ? std::next(it) : g_xenta.erase(it);
@@ -249,75 +314,91 @@ void PollXenta(PollContext& ctx) {
 void PollAjazz(PollContext& ctx) {
     for (USHORT vendor : { (USHORT)0x249A, (USHORT)0x248A }) {
         for (auto [vid, pid] : ctx.Products(vendor)) {
-            for (const HidColl* c : ctx.Find(vid, pid, [](const HidColl& c) { return c.iface == 2 && c.outLen() == 33 && c.inLen() == 33; })) {
-                HidDev d;
-                if (!d.Open(*c)) continue;
-                d.Flush();
-                if (!d.Write({ 0x00, 0x10 })) continue;  // report id 0, command 10, zero payload (checksum 0)
-                std::vector<BYTE> r;
-                bool ok = ReadUntil(d, r, 1500, [](const std::vector<BYTE>& r) {
-                    if (r.size() < 32 || r[0] != 0x10 || r[1] != 0x00) return false;
-                    unsigned sum = 0;
-                    for (int i = 4; i <= 30; i++) sum += r[i];
-                    return (BYTE)sum == r[31];
-                });
-                if (!ok || r[13] > 100) continue;
-                DeviceStatus s;
-                s.key = L"ajazz:" + Hex4(vid) + L":" + Hex4(pid);
-                std::string model;
-                for (int i = 4; i < 8 && r[i] >= 0x20 && r[i] < 0x7F; i++) model += (char)r[i];
-                std::wstring name = model.size() == 4 && model[0] == 'M' ? L"Ajazz AJ" + std::wstring(model.begin() + 1, model.end()) : L"Ajazz mouse";
-                // Other brands ship the same Telink-style receiver and answer this protocol with an
-                // Mxxx model field: a MEETION mouse on 249A:5C2F reports "MeetionWireless" yet used to
-                // show up as "Ajazz AJ620" (issue 2). Prefer the product string when it names another
-                // brand, keeping the model number from the reply.
-                std::wstring product = HidProduct(*c);
-                std::wstring lowered = product;
-                for (wchar_t& ch : lowered) ch = (wchar_t)towlower(ch);
-                if (lowered.find(L"meetion") != std::wstring::npos)
-                    name = model.size() == 4 && model[0] == 'M' ? L"Meetion " + std::wstring(model.begin() + 1, model.end()) : L"Meetion mouse";
-                s.name = name;
-                s.kind = DeviceKind::Mouse;
-                bool receiver = vid == 0x249A;
-                s.via = receiver ? L"2.4 GHz receiver" : L"USB cable";
-                s.connected = !receiver || r[14] != 0;
-                s.charging = r[12] != 0;
-                if (s.connected) s.percent = r[13];
-                ctx.Add(s, vid, pid);
-                break;
+            bool any = false;
+            // Each receiver/cable exposes its own interface-2 collection: report every instance.
+            for (const DeviceGroup& group : GroupCollections(ctx.Find(vid, pid, [](const HidColl& c) {
+                     return c.iface == 2 && c.outLen() == 33 && c.inLen() == 33;
+                 }))) {
+                std::wstring instance = Hex4(vid) + L":" + Hex4(pid) + L":" + group.key;
+                if (ctx.IsInstanceClaimed(instance)) continue;
+                for (const HidColl* c : group.colls) {
+                    HidDev d;
+                    if (!d.Open(*c)) continue;
+                    d.Flush();
+                    if (!d.Write({ 0x00, 0x10 })) continue;  // report id 0, command 10, zero payload (checksum 0)
+                    std::vector<BYTE> r;
+                    bool ok = ReadUntil(d, r, 1500, [](const std::vector<BYTE>& r) {
+                        if (r.size() < 32 || r[0] != 0x10 || r[1] != 0x00) return false;
+                        unsigned sum = 0;
+                        for (int i = 4; i <= 30; i++) sum += r[i];
+                        return (BYTE)sum == r[31];
+                    });
+                    if (!ok || r[13] > 100) continue;
+                    std::string model;
+                    for (int i = 4; i < 8 && r[i] >= 0x20 && r[i] < 0x7F; i++) model += (char)r[i];
+                    std::wstring name = model.size() == 4 && model[0] == 'M' ? L"Ajazz AJ" + std::wstring(model.begin() + 1, model.end()) : L"Ajazz mouse";
+                    // Other brands ship the same Telink-style receiver and answer this protocol with an
+                    // Mxxx model field: a MEETION mouse on 249A:5C2F reports "MeetionWireless" yet used to
+                    // show up as "Ajazz AJ620" (issue 2). Prefer the product string when it names another
+                    // brand, keeping the model number from the reply.
+                    std::wstring product = HidProduct(*c);
+                    std::wstring lowered = product;
+                    for (wchar_t& ch : lowered) ch = (wchar_t)towlower(ch);
+                    if (lowered.find(L"meetion") != std::wstring::npos)
+                        name = model.size() == 4 && model[0] == 'M' ? L"Meetion " + std::wstring(model.begin() + 1, model.end()) : L"Meetion mouse";
+                    DeviceObservation o = MakeObservation(vid, pid, L"ajazz:" + Hex4(vid) + L":" + Hex4(pid), instance);
+                    o.name = name;
+                    o.kind = DeviceKind::Mouse;
+                    bool receiver = vid == 0x249A;
+                    o.via = receiver ? L"2.4 GHz receiver" : L"USB cable";
+                    o.connected = !receiver || r[14] != 0;
+                    o.charging = r[12] != 0;
+                    if (o.connected) o.percent = r[13];
+                    ctx.Add(o, instance);
+                    any = true;
+                    break;
+                }
             }
+            if (any) ctx.Claim(vid, pid);
         }
     }
 }
 
 void PollAjazzAjSeries(PollContext& ctx) {
     for (auto [vid, pid] : ctx.Products(0x3151)) {
-        for (const HidColl* c : ctx.Find(vid, pid, [](const HidColl& c) {
+        bool any = false;
+        // One FFFF:0002 feature collection per mouse: report every physical instance.
+        for (const DeviceGroup& group : GroupCollections(ctx.Find(vid, pid, [](const HidColl& c) {
                  return c.page() == 0xFFFF && c.usage() == 0x02 && c.featLen() >= 65;
-             })) {
-            HidDev d;
-            if (!d.OpenFeatureOnly(*c)) continue;
-            std::vector<BYTE> req(c->featLen(), 0);
-            req[0] = 0x00;  // unnumbered report
-            req[1] = 0xF7;  // status poll: brings the 2.4 GHz telemetry link up
-            if (!d.SetFeature(req)) continue;
-            Sleep(30);
-            std::vector<BYTE> r;
-            if (!d.GetFeature(0x05, r) || r.size() < 4) continue;
-            if (r[0] != 0x05 || r[1] != 0 || r[2] != 0) continue;  // malformed / reconnect frame
-            int pct = r[3];
-            if (pct > 100) continue;
-            DeviceStatus s;
-            s.key = L"ajazzaj:" + Hex4(vid) + L":" + Hex4(pid);
-            s.name = HidProduct(*c);
-            if (s.name.empty()) s.name = L"AJAZZ mouse";
-            s.kind = DeviceKind::Mouse;
-            s.via = L"2.4 GHz receiver";
-            s.connected = pct > 0;  // 0 means the link is up but the mouse is off
-            if (s.connected) s.percent = pct;
-            ctx.Add(s, vid, pid);
-            break;
+             }))) {
+            std::wstring instance = Hex4(vid) + L":" + Hex4(pid) + L":" + group.key;
+            if (ctx.IsInstanceClaimed(instance)) continue;
+            for (const HidColl* c : group.colls) {
+                HidDev d;
+                if (!d.OpenFeatureOnly(*c)) continue;
+                std::vector<BYTE> req(c->featLen(), 0);
+                req[0] = 0x00;  // unnumbered report
+                req[1] = 0xF7;  // status poll: brings the 2.4 GHz telemetry link up
+                if (!d.SetFeature(req)) continue;
+                Sleep(30);
+                std::vector<BYTE> r;
+                if (!d.GetFeature(0x05, r) || r.size() < 4) continue;
+                if (r[0] != 0x05 || r[1] != 0 || r[2] != 0) continue;  // malformed / reconnect frame
+                int pct = r[3];
+                if (pct > 100) continue;
+                DeviceObservation o = MakeObservation(vid, pid, L"ajazzaj:" + Hex4(vid) + L":" + Hex4(pid), instance);
+                o.name = HidProduct(*c);
+                if (o.name.empty()) o.name = L"AJAZZ mouse";
+                o.kind = DeviceKind::Mouse;
+                o.via = L"2.4 GHz receiver";
+                o.connected = pct > 0;  // 0 means the link is up but the mouse is off
+                if (o.connected) o.percent = pct;
+                ctx.Add(o, instance);
+                any = true;
+                break;
+            }
         }
+        if (any) ctx.Claim(vid, pid);
     }
 }
 
@@ -325,29 +406,36 @@ void PollAjazzAj139(PollContext& ctx) {
     for (USHORT vendor : { (USHORT)0xA8A5, (USHORT)0xA8A4 }) {
         const USHORT pid = 0x2255;
         if (ctx.IsClaimed(vendor, pid)) continue;
-        for (const HidColl* c : ctx.Find(vendor, pid, [](const HidColl& c) {
+        bool any = false;
+        // One FF01:0010 collection per device: report every physical instance.
+        for (const DeviceGroup& group : GroupCollections(ctx.Find(vendor, pid, [](const HidColl& c) {
                  return c.page() == 0xFF01 && c.usage() == 0x0010 && c.outLen() >= 65 && c.inLen() >= 65;
-             })) {
-            HidDev d;
-            if (!d.Open(*c)) continue;
-            auto isBattery = [](const std::vector<BYTE>& r) { return r.size() > 9 && r[0] == 0xAA && r[1] == 0x30; };
-            std::vector<BYTE> r;
-            d.Flush();
-            bool ok = d.Write({ 0x00, 0x55, 0x30, 0xA5, 0x2E, 0x2E }) && ReadUntil(d, r, 700, isBattery);
-            if (!ok) ok = d.Write({ 0x00, 0x55, 0x30, 0xA5, 0x0B, 0x2E, 0x01, 0x01 }) && ReadUntil(d, r, 800, isBattery);
-            if (!ok || r[8] > 100) continue;
-            bool cable = vendor == 0xA8A4;
-            DeviceStatus s;
-            s.key = L"ajazz139:" + Hex4(vendor) + L":" + Hex4(pid);
-            s.name = L"AJAZZ wireless mouse";
-            s.kind = DeviceKind::Mouse;
-            s.via = cable ? L"USB cable" : L"2.4 GHz receiver";
-            s.charging = r[9] != 0;
-            s.connected = cable || r[8] > 0;  // 0 from the dongle: the mouse is off or out of range
-            if (s.connected) s.percent = r[8];
-            ctx.Add(s, vendor, pid);
-            break;
+             }))) {
+            std::wstring instance = Hex4(vendor) + L":" + Hex4(pid) + L":" + group.key;
+            if (ctx.IsInstanceClaimed(instance)) continue;
+            for (const HidColl* c : group.colls) {
+                HidDev d;
+                if (!d.Open(*c)) continue;
+                auto isBattery = [](const std::vector<BYTE>& r) { return r.size() > 9 && r[0] == 0xAA && r[1] == 0x30; };
+                std::vector<BYTE> r;
+                d.Flush();
+                bool ok = d.Write({ 0x00, 0x55, 0x30, 0xA5, 0x2E, 0x2E }) && ReadUntil(d, r, 700, isBattery);
+                if (!ok) ok = d.Write({ 0x00, 0x55, 0x30, 0xA5, 0x0B, 0x2E, 0x01, 0x01 }) && ReadUntil(d, r, 800, isBattery);
+                if (!ok || r[8] > 100) continue;
+                bool cable = vendor == 0xA8A4;
+                DeviceObservation o = MakeObservation(vendor, pid, L"ajazz139:" + Hex4(vendor) + L":" + Hex4(pid), instance);
+                o.name = L"AJAZZ wireless mouse";
+                o.kind = DeviceKind::Mouse;
+                o.via = cable ? L"USB cable" : L"2.4 GHz receiver";
+                o.charging = r[9] != 0;
+                o.connected = cable || r[8] > 0;  // 0 from the dongle: the mouse is off or out of range
+                if (o.connected) o.percent = r[8];
+                ctx.Add(o, instance);
+                any = true;
+                break;
+            }
         }
+        if (any) ctx.Claim(vendor, pid);
     }
 }
 
@@ -380,13 +468,14 @@ void PollWraithW1(PollContext& ctx) {
         if (!model) continue;  // no answer and never seen as a W1
 
         bool cable = pid == 0x622C;
-        DeviceStatus s;
-        s.key = L"wraithw1:" + Hex4(pid);
-        s.name = model == 20 ? L"Wraith W1 Freestyle" : L"Wraith W1";
-        s.kind = DeviceKind::Mouse;
-        s.via = cable ? L"USB cable" : L"2.4 GHz receiver";
-        if (!cable) s.graceSec = 1800;  // keep the last value if a sleeping mouse stops answering
-        s.connected = false;
+        // The shared 093A:522C / 622C PIDs and broadcast status push cannot tell two W1 mice apart
+        // from one mouse on cable and receiver, so this stays single-instance.
+        DeviceObservation o = MakeObservation(0x093A, pid, L"wraithw1:" + Hex4(pid), L"");
+        o.name = model == 20 ? L"Wraith W1 Freestyle" : L"Wraith W1";
+        o.kind = DeviceKind::Mouse;
+        o.via = cable ? L"USB cable" : L"2.4 GHz receiver";
+        if (!cable) o.graceSec = 1800;  // keep the last value if a sleeping mouse stops answering
+        o.connected = false;
         if (d.ok()) {
             // Listen on every FF05 collection with an input report: the status push may arrive on any of them.
             std::vector<std::unique_ptr<HidDev>> ins;
@@ -437,12 +526,13 @@ void PollWraithW1(PollContext& ctx) {
             }
             if (got) {
                 int pct = r[1] & 0x7F;
-                s.charging = (r[1] & 0x80) != 0;
-                s.connected = cable || pct > 0 || s.charging;  // 0 from the dongle: the mouse is off
-                if (s.connected) s.percent = pct;
+                o.charging = (r[1] & 0x80) != 0;
+                o.connected = cable || pct > 0 || o.charging;  // 0 from the dongle: the mouse is off
+                if (o.connected) o.percent = pct;
             }
         }
-        ctx.Add(s, 0x093A, pid);  // claimed even when asleep, so PollIncott never queries a W1
+        ctx.Add(o);
+        ctx.Claim(0x093A, pid);  // claimed even when asleep, so PollIncott never queries a W1
     }
 }
 
@@ -466,16 +556,18 @@ void PollIncott(PollContext& ctx) {
             int pct = r[2] & 0x7F;
             if (pct > 100) continue;
             bool cable = pid == 0x622C;
-            DeviceStatus s;
-            s.key = L"incott:" + Hex4(pid);
-            s.name = L"Incott mouse";  // the ids are shared by the G23 V2 and the G24
-            s.kind = DeviceKind::Mouse;
-            s.via = cable ? L"USB cable" : L"2.4 GHz receiver";
-            s.charging = (r[2] & 0x80) != 0;
-            s.connected = cable || pct > 0;  // 0 from the dongle: the mouse is off or out of range
-            if (s.connected) s.percent = pct;
-            if (!cable) s.graceSec = 1800;  // keep the last value if a sleeping mouse stops answering
-            ctx.Add(s, 0x093A, pid);
+            // Shared PID with the Wraith W1 and no per-device id: keep the existing single-instance
+            // behavior (PollWraithW1 claims the PID first when the dongle is a W1).
+            DeviceObservation o = MakeObservation(0x093A, pid, L"incott:" + Hex4(pid), L"");
+            o.name = L"Incott mouse";  // the ids are shared by the G23 V2 and the G24
+            o.kind = DeviceKind::Mouse;
+            o.via = cable ? L"USB cable" : L"2.4 GHz receiver";
+            o.charging = (r[2] & 0x80) != 0;
+            o.connected = cable || pct > 0;  // 0 from the dongle: the mouse is off or out of range
+            if (o.connected) o.percent = pct;
+            if (!cable) o.graceSec = 1800;  // keep the last value if a sleeping mouse stops answering
+            ctx.Add(o);
+            ctx.Claim(0x093A, pid);
             break;
         }
     }
@@ -516,25 +608,27 @@ void PollDeluxM800(PollContext& ctx) {
             int pct = r[18];
             if (pct > 100) continue;
             BYTE st = r[19];
-            DeviceStatus s;
-            s.key = L"delux:m800";
-            s.name = L"Delux M800 Pro";
-            s.kind = DeviceKind::Mouse;
-            s.via = receiver ? L"2.4 GHz receiver" : L"USB cable";
-            s.connected = (r[6] != 0 || pct > 0);
+            // The cable and receiver links of one mouse share the old "delux:m800" key and the
+            // cable hides the receiver PID, so this stays single-instance.
+            DeviceObservation o = MakeObservation(0x248A, pid, L"delux:m800", L"");
+            o.name = L"Delux M800 Pro";
+            o.kind = DeviceKind::Mouse;
+            o.via = receiver ? L"2.4 GHz receiver" : L"USB cable";
+            o.connected = (r[6] != 0 || pct > 0);
             if (st == 2) {
-                s.percent = 100;
-                s.charging = true;
+                o.percent = 100;
+                o.charging = true;
             } else if (st == 1) {
-                s.charging = true;
-                if (s.connected && pct > 0) s.percent = Clamp100(pct);
-            } else if (s.connected && pct > 0) {
-                s.percent = Clamp100(pct);
+                o.charging = true;
+                if (o.connected && pct > 0) o.percent = Clamp100(pct);
+            } else if (o.connected && pct > 0) {
+                o.percent = Clamp100(pct);
             }
-            if (!receiver && s.connected) {
+            if (!receiver && o.connected) {
                 ctx.Claim(0x248A, 0x5B2F);
             }
-            ctx.Add(s, 0x248A, pid);
+            ctx.Add(o);
+            ctx.Claim(0x248A, pid);
             break;
         }
     }

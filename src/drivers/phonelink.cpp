@@ -96,12 +96,14 @@ void PollPhoneLink(PollContext& ctx) {
     b.LowPart = written.dwLowDateTime, b.HighPart = written.dwHighDateTime;
     ULONGLONG ageSec = a.QuadPart > b.QuadPart ? (a.QuadPart - b.QuadPart) / 10000000ull : 0;
 
-    DeviceStatus s;
-    s.key = L"phonelink";
-    s.name = speak.substr(0, speak.size() - suffix.size());
-    s.via = L"Phone Link";
-    s.kind = DeviceKind::Phone;
-    s.percent = pct;
-    s.asleep = ageSec > kStaleSec;
-    ctx.out.push_back(s);
+    // Phone Link exposes a single linked phone over a file, not HID: no VID/PID or instance hint.
+    DeviceObservation o;
+    o.identity.source = DeviceSource::Builtin;
+    o.identity.legacyKey = L"phonelink";
+    o.name = speak.substr(0, speak.size() - suffix.size());
+    o.via = L"Phone Link";
+    o.kind = DeviceKind::Phone;
+    o.percent = pct;
+    o.asleep = ageSec > kStaleSec;
+    ctx.Add(o);
 }

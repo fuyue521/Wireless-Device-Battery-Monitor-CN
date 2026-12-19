@@ -18,6 +18,9 @@
 #include "drivers.h"
 #include "logitech_g435_0adf.h"
 
+#include <algorithm>
+#include <cwctype>
+
 namespace {
 
 constexpr USHORT kVid = 0x046D;
@@ -74,32 +77,69 @@ int ReadMillivolts(HidDev& d) {
     return mv;
 }
 
+// Stable key of the physical dongle a collection belongs to: strips interface/collection numbers
+// from a standard HID path so several collections of one dongle group together while two identical
+// dongles stay apart. Paths of another shape are used verbatim.
+std::wstring PhysicalDeviceKey(const HidColl& c) {
+    std::wstring p = c.path;
+    for (auto& ch : p) ch = (wchar_t)towlower(ch);
+    size_t a = p.find(L'#');
+    size_t b = a == std::wstring::npos ? a : p.find(L'#', a + 1);
+    size_t e = b == std::wstring::npos ? b : p.find(L'#', b + 1);
+    if (e == std::wstring::npos) return p;
+    std::wstring hw = p.substr(a + 1, b - a - 1), inst = p.substr(b + 1, e - b - 1);
+    size_t cut = hw.find(L"&mi_");
+    size_t col = hw.find(L"&col");
+    if (col != std::wstring::npos && (cut == std::wstring::npos || col < cut)) cut = col;
+    if (cut != std::wstring::npos) hw.erase(cut);
+    size_t amp = inst.rfind(L'&');
+    if (amp != std::wstring::npos) inst.erase(amp);
+    return hw + L"#" + inst;
+}
+
 }  // namespace
 
 void PollLogitechG435(PollContext& ctx) {
     if (ctx.IsClaimed(kVid, kPid)) return;
-    auto colls = ctx.Find(kVid, kPid, [](const HidColl& c) {
-        return c.page() == 0xFF00 && c.usage() == 0x0001 && c.inLen() == 65 && c.outLen() == 65;
-    });
-    if (colls.empty()) return;
-
-    HidDev d;
-    if (!d.Open(*colls[0])) return;
-
-    DeviceStatus s;
-    s.key = L"g435:" + Hex4(kPid);
-    s.name = L"Logitech G435";
-    s.kind = DeviceKind::Headset;
-    s.via = L"2.4 GHz receiver";
-
-    int mv = ReadMillivolts(d);
-    if (mv < 0) {
-        // Dongle present but no reply: the headset is off or out of range.
-        s.connected = false;
-        ctx.Add(s, kVid, kPid);
-        return;
+    struct Group { std::wstring key; std::vector<const HidColl*> colls; };
+    std::vector<Group> groups;
+    for (const HidColl* c : ctx.Find(kVid, kPid, [](const HidColl& c) {
+             return c.page() == 0xFF00 && c.usage() == 0x0001 && c.inLen() == 65 && c.outLen() == 65;
+         })) {
+        std::wstring key = PhysicalDeviceKey(*c);
+        auto it = std::find_if(groups.begin(), groups.end(), [&](const Group& g) { return g.key == key; });
+        if (it == groups.end()) groups.push_back({ key, { c } });
+        else it->colls.push_back(c);
     }
-    s.millivolts = mv;
-    s.percent = G435Adf::Percent(mv);
-    ctx.Add(s, kVid, kPid);
+    bool any = false;
+    // One FF00:0001 collection per dongle: every physical dongle is its own instance.
+    for (const Group& group : groups) {
+        std::wstring instance = Hex4(kVid) + L":" + Hex4(kPid) + L":" + group.key;
+        if (ctx.IsInstanceClaimed(instance)) continue;
+        for (const HidColl* c : group.colls) {
+            HidDev d;
+            if (!d.Open(*c)) continue;
+            DeviceObservation o;
+            o.identity.source = DeviceSource::Builtin;
+            o.identity.vid = kVid;
+            o.identity.pid = kPid;
+            o.identity.instance = instance;
+            o.identity.legacyKey = L"g435:" + Hex4(kPid);
+            o.name = L"Logitech G435";
+            o.kind = DeviceKind::Headset;
+            o.via = L"2.4 GHz receiver";
+            int mv = ReadMillivolts(d);
+            if (mv < 0) {
+                // Dongle present but no reply: the headset is off or out of range.
+                o.connected = false;
+            } else {
+                o.millivolts = mv;
+                o.percent = G435Adf::Percent(mv);
+            }
+            ctx.Add(o, instance);
+            any = true;
+            break;
+        }
+    }
+    if (any) ctx.Claim(kVid, kPid);
 }

@@ -19,6 +19,9 @@
 // receiver, level verified against the vendor software).
 #include "drivers.h"
 
+#include <algorithm>
+#include <cwctype>
+
 namespace {
 
 const USHORT kVid = 0x5253;
@@ -46,40 +49,81 @@ int ParseStatus(const std::vector<BYTE>& r, USHORT vidField, USHORT altVidField,
     return level <= 100 ? 1 : -1;
 }
 
+// Stable key of the physical receiver a collection belongs to: strips interface/collection numbers
+// from a standard HID path so several collections of one receiver group together while two
+// identical receivers stay apart. Paths of another shape are used verbatim.
+std::wstring PhysicalDeviceKey(const HidColl& c) {
+    std::wstring p = c.path;
+    for (auto& ch : p) ch = (wchar_t)towlower(ch);
+    size_t a = p.find(L'#');
+    size_t b = a == std::wstring::npos ? a : p.find(L'#', a + 1);
+    size_t e = b == std::wstring::npos ? b : p.find(L'#', b + 1);
+    if (e == std::wstring::npos) return p;
+    std::wstring hw = p.substr(a + 1, b - a - 1), inst = p.substr(b + 1, e - b - 1);
+    size_t cut = hw.find(L"&mi_");
+    size_t col = hw.find(L"&col");
+    if (col != std::wstring::npos && (cut == std::wstring::npos || col < cut)) cut = col;
+    if (cut != std::wstring::npos) hw.erase(cut);
+    size_t amp = inst.rfind(L'&');
+    if (amp != std::wstring::npos) inst.erase(amp);
+    return hw + L"#" + inst;
+}
+
 void PollProduct(PollContext& ctx, USHORT vid, USHORT pid, USHORT vidField, USHORT altVidField) {
-    for (const HidColl* c : ctx.Find(vid, pid, [](const HidColl& c) { return c.page() == 0xFF01 && c.usage() == 0x0001 && c.featLen() >= 65; })) {
-        HidDev d;
-        if (!d.OpenFeatureOnly(*c)) continue;
-        std::vector<BYTE> req(c->featLen(), 0xFF);  // inverted zero padding
-        req[0] = kReport;
-        req[1] = kCmdStatus ^ 0xFF;
-        int state = -1, level = 0, charging = 0, flags = 0;
-        for (int attempt = 0; attempt < 5 && state != 1; attempt++) {
-            if (attempt) Sleep(100);
-            std::vector<BYTE> r;
-            if (!d.SetFeature(req)) break;
-            Sleep(120);
-            if (!d.GetFeature(kReport, r)) continue;
-            int st = ParseStatus(r, vidField, altVidField, level, charging, flags);
-            if (st > state) state = st;
-        }
-        if (state < 0) continue;  // not answering this protocol
-        DeviceStatus s;
-        s.key = L"mchose:" + Hex4(pid);
-        s.name = HidProduct(*c);
-        if (s.name.empty()) s.name = L"MCHOSE mouse";
-        s.kind = DeviceKind::Mouse;
-        if (state == 1) {
-            s.percent = Clamp100(level);
-            s.charging = charging != 0;
-            s.via = flags == 0 && charging ? L"USB cable" : L"2.4 GHz receiver";
-        } else {
-            s.asleep = true;
-            s.via = L"2.4 GHz receiver";
-        }
-        ctx.Add(s, vid, pid);
-        break;
+    struct Group { std::wstring key; std::vector<const HidColl*> colls; };
+    std::vector<Group> groups;
+    for (const HidColl* c : ctx.Find(vid, pid, [](const HidColl& c) {
+             return c.page() == 0xFF01 && c.usage() == 0x0001 && c.featLen() >= 65;
+         })) {
+        std::wstring key = PhysicalDeviceKey(*c);
+        auto it = std::find_if(groups.begin(), groups.end(), [&](const Group& g) { return g.key == key; });
+        if (it == groups.end()) groups.push_back({ key, { c } });
+        else it->colls.push_back(c);
     }
+    bool any = false;
+    for (const Group& group : groups) {
+        std::wstring instance = Hex4(vid) + L":" + Hex4(pid) + L":" + group.key;
+        if (ctx.IsInstanceClaimed(instance)) continue;
+        for (const HidColl* c : group.colls) {
+            HidDev d;
+            if (!d.OpenFeatureOnly(*c)) continue;
+            std::vector<BYTE> req(c->featLen(), 0xFF);  // inverted zero padding
+            req[0] = kReport;
+            req[1] = kCmdStatus ^ 0xFF;
+            int state = -1, level = 0, charging = 0, flags = 0;
+            for (int attempt = 0; attempt < 5 && state != 1; attempt++) {
+                if (attempt) Sleep(100);
+                std::vector<BYTE> r;
+                if (!d.SetFeature(req)) break;
+                Sleep(120);
+                if (!d.GetFeature(kReport, r)) continue;
+                int st = ParseStatus(r, vidField, altVidField, level, charging, flags);
+                if (st > state) state = st;
+            }
+            if (state < 0) continue;  // not answering this protocol
+            DeviceObservation o;
+            o.identity.source = DeviceSource::Builtin;
+            o.identity.vid = vid;
+            o.identity.pid = pid;
+            o.identity.instance = instance;
+            o.identity.legacyKey = L"mchose:" + Hex4(pid);
+            o.name = HidProduct(*c);
+            if (o.name.empty()) o.name = L"MCHOSE mouse";
+            o.kind = DeviceKind::Mouse;
+            if (state == 1) {
+                o.percent = Clamp100(level);
+                o.charging = charging != 0;
+                o.via = flags == 0 && charging ? L"USB cable" : L"2.4 GHz receiver";
+            } else {
+                o.asleep = true;
+                o.via = L"2.4 GHz receiver";
+            }
+            ctx.Add(o, instance);
+            any = true;
+            break;
+        }
+    }
+    if (any) ctx.Claim(vid, pid);
 }
 
 }  // namespace

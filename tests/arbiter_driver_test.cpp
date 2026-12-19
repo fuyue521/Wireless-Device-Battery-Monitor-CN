@@ -96,6 +96,7 @@ int main() {
     PollArbiter(ctx);
     PollLamzu(ctx);
     assert(ctx.out.size() == 1);
+    assert(ctx.observations.empty());  // PollLamzu adds nothing for an Akitsu-claimed PID
     assert(ctx.out[0].key == L"arbiter:373E:0067");
     assert(ctx.out[0].name == L"Arbiter Studio Akitsu Medium");
     assert(ctx.out[0].via == L"2.4 GHz receiver");
@@ -120,6 +121,7 @@ int main() {
         PollArbiter(c);
         PollLamzu(c);
         assert(c.out.size() == 1);
+        assert(c.observations.empty());
         assert(c.out[0].name == tc.name && c.out[0].via == tc.via);
         assert(c.out[0].percent == 95 && c.out[0].charging);
     }
@@ -133,6 +135,7 @@ int main() {
     PollArbiter(ctx);
     PollLamzu(ctx);
     assert(ctx.out.size() == 1);
+    assert(ctx.observations.empty());
     assert(ctx.out[0].key == L"arbiter:373E:0067" && ctx.out[0].via == L"USB cable");
     assert(ctx.out[0].graceSec == 1800);
     assert(ctx.IsClaimed(0x373E, 0x0066) && ctx.IsClaimed(0x373E, 0x0067));
@@ -146,6 +149,7 @@ int main() {
     PollArbiter(ctx);
     PollLamzu(ctx);
     assert(ctx.out.size() == 1 && ctx.out[0].asleep && ctx.out[0].percent == -1);
+    assert(ctx.observations.empty());
 
     Reset();
     replies = { MakeReply(0xA1, 0, 0) };
@@ -154,6 +158,7 @@ int main() {
     PollArbiter(ctx);
     PollLamzu(ctx);
     assert(ctx.out.size() == 1 && !ctx.out[0].connected && ctx.out[0].percent == -1);
+    assert(ctx.observations.empty());
 
     // 5. Silent / echoed Akitsu dongle must finish under 1s and STILL prevent PollLamzu mislabeling.
     Reset();
@@ -166,7 +171,7 @@ int main() {
     PollArbiter(ctx);
     ULONGLONG elapsed = GetTickCount64() - t0;
     PollLamzu(ctx);
-    assert(ctx.out.empty() && ctx.IsClaimed(0x373E, 0x0067));
+    assert(ctx.out.empty() && ctx.observations.empty() && ctx.IsClaimed(0x373E, 0x0067));
     assert(sends == 2 && reads == 6 && elapsed < 1000);
 
     // 6. LAMZU coexistence: LAMZU Maya X on 373E:001E, Maya X V2 on 373E:0016, and 37B0 mice
@@ -187,11 +192,25 @@ int main() {
     };
     PollArbiter(ctx);
     PollLamzu(ctx);
-    assert(ctx.out.size() == 4);
+    assert(ctx.out.size() == 1);
     assert(ctx.out[0].name == L"Arbiter Studio Akitsu Medium" && ctx.out[0].percent == 84);
-    assert(ctx.out[1].name == L"LAMZU Maya X V2" && ctx.out[1].percent == 71);
-    assert(ctx.out[2].name == L"LAMZU Maya X" && ctx.out[2].percent == 50 && ctx.out[2].charging);
-    assert(ctx.out[3].name == L"LAMZU Thorn" && ctx.out[3].percent == 90);
+    // PollLamzu now reports observations; the Arbiter row above stays legacy until batch A migrates it.
+    assert(ctx.observations.size() == 3);
+    assert(ctx.observations[0].name == L"LAMZU Maya X V2" && ctx.observations[0].percent == 71);
+    assert(ctx.observations[1].name == L"LAMZU Maya X" && ctx.observations[1].percent == 50 &&
+           ctx.observations[1].charging);
+    assert(ctx.observations[2].name == L"LAMZU Thorn" && ctx.observations[2].percent == 90);
+    for (const auto& o : ctx.observations) {
+        assert(o.identity.source == DeviceSource::Builtin);
+        assert(!o.identity.instance.empty());
+        assert(o.identity.legacyKey == L"lamzu:" + Hex4(o.identity.vid) + L":" + Hex4(o.identity.pid));
+        assert(ctx.IsInstanceClaimed(o.identity.instance));
+    }
+    assert(ctx.observations[0].identity.vid == 0x373E && ctx.observations[0].identity.pid == 0x0016);
+    assert(ctx.observations[1].identity.vid == 0x373E && ctx.observations[1].identity.pid == 0x001E);
+    assert(ctx.observations[2].identity.vid == 0x37B0 && ctx.observations[2].identity.pid == 0x0019);
+    assert(ctx.observations[0].identity.instance != ctx.observations[1].identity.instance);
+    assert(ctx.IsClaimed(0x373E, 0x0016) && ctx.IsClaimed(0x373E, 0x001E) && ctx.IsClaimed(0x37B0, 0x0019));
 
     // 7. Strict exact matching: PollArbiter never opens unrelated collections or non-Akitsu PIDs.
     Reset();

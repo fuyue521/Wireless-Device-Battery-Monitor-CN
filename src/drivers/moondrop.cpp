@@ -52,11 +52,14 @@ bool IsSingleCollection(const HidColl& c) {
 
 void PollMoondrop(PollContext& ctx) {
     if (ctx.IsClaimed(kVid, kGM01Pro)) return;
-    DeviceStatus s;
-    s.key = L"moondrop:" + Hex4(kGM01Pro);
-    s.name = L"MOONDROP GM01 Pro";
-    s.kind = DeviceKind::Headset;
-    s.graceSec = 1800;
+    DeviceObservation o;
+    o.identity.source = DeviceSource::Builtin;
+    o.identity.vid = kVid;
+    o.identity.pid = kGM01Pro;
+    o.identity.legacyKey = L"moondrop:" + Hex4(kGM01Pro);
+    o.name = L"MOONDROP GM01 Pro";
+    o.kind = DeviceKind::Headset;
+    o.graceSec = 1800;
 
     bool found = false;      // a GM01 Pro (dongle or cable) is present
     bool dongleUnlinked = false;
@@ -67,27 +70,29 @@ void PollMoondrop(PollContext& ctx) {
         std::vector<BYTE> r;
         if (!d.Open(*c)) continue;
         if (Query(d, kCmdBattery, r) && r.size() >= 10 && r[3] >= 6 && r[8] != 0 && r[9] <= 100) {
-            s.via = L"2.4 GHz receiver";
-            s.percent = r[9];
-            ctx.Add(s, kVid, kGM01Pro);
+            o.via = L"2.4 GHz receiver";
+            o.percent = r[9];
+            ctx.Claim(kVid, kGM01Pro);
+            ctx.Add(o);
             return;
         }
         if (Query(d, kCmdLink, r) && r[3] >= 1 && r[4] == 0) dongleUnlinked = true;
     }
     if (!found) return;
+    // Every branch below handled the device, so keep the generic fallbacks from reporting it too.
+    ctx.Claim(kVid, kGM01Pro);
 
     bool onCable = false;
     for (const HidColl* c : ctx.Find(kVid, kGM01Pro, [](const HidColl& c) { return c.iface == 3; }))
         onCable |= IsSingleCollection(*c);
     if (onCable) {
-        s.via = L"USB cable";
-        s.charging = true;  // level unknown on the cable; the app keeps the last one, dimmed
-        ctx.Add(s, kVid, kGM01Pro);
+        o.via = L"USB cable";
+        o.charging = true;  // level unknown on the cable; the app keeps the last one, dimmed
+        ctx.Add(o);
     } else if (dongleUnlinked) {
-        s.via = L"2.4 GHz receiver";
-        s.connected = false;  // headset switched off or out of range
-        ctx.Add(s, kVid, kGM01Pro);
-    } else {
-        ctx.Claim(kVid, kGM01Pro);  // no answer: let the app keep the last value (graceSec)
+        o.via = L"2.4 GHz receiver";
+        o.connected = false;  // headset switched off or out of range
+        ctx.Add(o);
     }
+    // No answer: the device is claimed above so the app keeps the last value (graceSec).
 }

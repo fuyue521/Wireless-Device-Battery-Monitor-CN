@@ -103,9 +103,13 @@ bool Exchange(HidDev& d, BYTE cmd, ULONGLONG deadline, std::vector<BYTE>& data) 
 
 void PollMchoseGlw(PollContext& ctx) {
     if (ctx.IsClaimed(kVid, kPid)) return;
+    bool any = false;
     for (const HidColl* c : ctx.Find(kVid, kPid, [](const HidColl& c) {
              return c.page() == kPage && c.usage() == kUsage && c.inLen() >= kReportLen && c.outLen() >= kReportLen;
          })) {
+        // One 0001:0000 collection per receiver: every matching collection is its own instance.
+        std::wstring instance = Hex4(kVid) + L":" + Hex4(kPid) + L":" + c->path;
+        if (ctx.IsInstanceClaimed(instance)) continue;
         std::wstring product = HidProduct(*c);
         if (product.find(L"MCHOSE") == std::wstring::npos) continue;
 
@@ -121,17 +125,22 @@ void PollMchoseGlw(PollContext& ctx) {
         const int level = v & 0x7F;
         if (level == 0) continue;  // an unpopulated block reads 0; a real keyboard reads 1..100
 
-        DeviceStatus s;
-        s.key = L"mchose-glw:" + Hex4(kPid);
-        s.name = product;
-        s.kind = DeviceKind::Keyboard;
-        s.via = L"2.4 GHz receiver";
-        s.percent = Clamp100(level);
-        s.charging = (v & 0x80) != 0;
+        DeviceObservation o;
+        o.identity.source = DeviceSource::Builtin;
+        o.identity.vid = kVid;
+        o.identity.pid = kPid;
+        o.identity.instance = instance;
+        o.identity.legacyKey = L"mchose-glw:" + Hex4(kPid);
+        o.name = product;
+        o.kind = DeviceKind::Keyboard;
+        o.via = L"2.4 GHz receiver";
+        o.percent = Clamp100(level);
+        o.charging = (v & 0x80) != 0;
         // A sleeping keyboard stops answering entirely: keep the last reading for a while instead
         // of dropping it from the list on the first missed poll.
-        s.graceSec = 1800;
-        ctx.Add(s, kVid, kPid);
-        return;
+        o.graceSec = 1800;
+        ctx.Add(o, instance);
+        any = true;
     }
+    if (any) ctx.Claim(kVid, kPid);
 }

@@ -36,6 +36,12 @@ HidColl Cable() {
     return c;
 }
 
+HidColl SoraReceiver(const std::wstring& instance) {
+    HidColl c = Collection();
+    c.path = L"\\\\?\\hid#vid_1915&pid_ae1c&mi_02&col01#" + instance + L"&0&0000#{guid}";
+    return c;
+}
+
 PollContext Poll(std::vector<std::vector<BYTE>> data, std::vector<HidColl> colls = { Collection() }) {
     replies = std::move(data);
     queries = 0;
@@ -78,34 +84,40 @@ std::wstring Hex4(USHORT value) {
 
 int main() {
     auto ctx = Poll({ Status(32) });
-    assert(ctx.out.size() == 1 && ctx.IsClaimed(0x1915, 0xAE1C));
-    const auto& s = ctx.out[0];
-    assert(s.percent == 32 && s.connected && !s.charging);
-    assert(s.name == L"Ninjutso Sora V2" && s.key == L"ninjutso:1915:AE1C");
-    assert(s.kind == DeviceKind::Mouse && s.via == L"2.4 GHz receiver");
+    assert(ctx.observations.size() == 1 && ctx.IsClaimed(0x1915, 0xAE1C));
+    {
+        const auto& o = ctx.observations[0];
+        assert(o.percent == 32 && o.connected && !o.charging);
+        assert(o.name == L"Ninjutso Sora V2" && o.identity.legacyKey == L"ninjutso:1915:AE1C");
+        assert(o.identity.source == DeviceSource::Builtin);
+        assert(o.identity.vid == 0x1915 && o.identity.pid == 0xAE1C);
+        assert(!o.identity.instance.empty() && ctx.IsInstanceClaimed(o.identity.instance));
+        assert(o.kind == DeviceKind::Mouse && o.via == L"2.4 GHz receiver");
+    }
     assert(queries == 1);
     int before = opens;
     PollNinjutso(ctx);
-    assert(opens == before && ctx.out.size() == 1);
+    assert(opens == before && ctx.observations.size() == 1);
 
     ctx = Poll({ Status(0, true) });
-    assert(ctx.out.size() == 1 && ctx.out[0].percent == 100 && ctx.out[0].charging);
+    assert(ctx.observations.size() == 1 && ctx.observations[0].percent == 100 && ctx.observations[0].charging);
     ctx = Poll({ Status(32, true, false), Status(31) });
-    assert(ctx.out.size() == 1 && ctx.out[0].percent == 31 && queries == 2);
+    assert(ctx.observations.size() == 1 && ctx.observations[0].percent == 31 && queries == 2);
     ctx = Poll({ Status(0, true, false), Status(0, true, false), Status(0, true, false), Status(0, true, false) });
-    assert(ctx.out.size() == 1 && !ctx.out[0].connected && !ctx.out[0].charging && ctx.out[0].percent == -1);
+    assert(ctx.observations.size() == 1 && !ctx.observations[0].connected && !ctx.observations[0].charging &&
+           ctx.observations[0].percent == -1);
     assert(queries == 4);
 
     auto wrongId = Status(32), wrongCommand = Status(32);
     wrongId[0] = 4;
     wrongCommand[1] = 0x28;
     ctx = Poll({ wrongId, wrongCommand, std::vector<BYTE>(12), Status(101) });
-    assert(ctx.out.empty() && ctx.claimed.empty() && queries == 4);
+    assert(ctx.observations.empty() && ctx.claimed.empty() && ctx.claimedInstances.empty() && queries == 4);
     ctx = Poll({});
-    assert(ctx.out.empty() && ctx.claimed.empty() && queries == 4);
+    assert(ctx.observations.empty() && ctx.claimed.empty() && queries == 4);
     sendOk = false;
     ctx = Poll({ Status(32) });
-    assert(ctx.out.empty() && queries == 1);
+    assert(ctx.observations.empty() && queries == 1);
     sendOk = true;
 
     ctx = {};
@@ -119,24 +131,32 @@ int main() {
     ctx.colls = { otherVendor, otherProduct, otherPage, otherUsage, shortReport };
     before = opens;
     PollNinjutso(ctx);
-    assert(opens == before && ctx.out.empty());
+    assert(opens == before && ctx.observations.empty());
 
     // USB cable (1915:AE11): the status byte [12] stays 0 there, so the mouse counts as connected.
     // Same fields as a reply captured from a Sora V2 on the cable: 05 15 00 00 01 00 00 00 00 4C 01 00 00 ...
     ctx = Poll({ Status(0x4C, true, false) }, { Cable() });
-    assert(ctx.out.size() == 1 && ctx.IsClaimed(0x1915, 0xAE11) && queries == 1);
-    assert(ctx.out[0].connected && ctx.out[0].percent == 76 && ctx.out[0].charging);
-    assert(ctx.out[0].key == L"ninjutso:1915:AE11" && ctx.out[0].via == L"USB cable");
-    assert(ctx.out[0].name == L"Ninjutso Sora V2" && ctx.out[0].kind == DeviceKind::Mouse);
+    assert(ctx.observations.size() == 1 && ctx.IsClaimed(0x1915, 0xAE11) && queries == 1);
+    assert(ctx.observations[0].connected && ctx.observations[0].percent == 76 && ctx.observations[0].charging);
+    assert(ctx.observations[0].identity.legacyKey == L"ninjutso:1915:AE11" && ctx.observations[0].via == L"USB cable");
+    assert(ctx.observations[0].identity.vid == 0x1915 && ctx.observations[0].identity.pid == 0xAE11 &&
+           !ctx.observations[0].identity.instance.empty());
+    assert(ctx.observations[0].name == L"Ninjutso Sora V2" && ctx.observations[0].kind == DeviceKind::Mouse);
     before = opens;
     PollNinjutso(ctx);  // already claimed: not opened again
-    assert(opens == before && ctx.out.size() == 1);
+    assert(opens == before && ctx.observations.size() == 1);
 
     // Receiver and cable plugged in together: one entry each, receiver first.
     ctx = Poll({ Status(40), Status(41, true, false) }, { Collection(), Cable() });
-    assert(ctx.out.size() == 2 && queries == 2 && ctx.IsClaimed(0x1915, 0xAE1C) && ctx.IsClaimed(0x1915, 0xAE11));
-    assert(ctx.out[0].via == L"2.4 GHz receiver" && ctx.out[0].percent == 40 && !ctx.out[0].charging);
-    assert(ctx.out[1].via == L"USB cable" && ctx.out[1].percent == 41 && ctx.out[1].connected && ctx.out[1].charging);
+    assert(ctx.observations.size() == 2 && queries == 2 && ctx.IsClaimed(0x1915, 0xAE1C) &&
+           ctx.IsClaimed(0x1915, 0xAE11));
+    assert(ctx.observations[0].via == L"2.4 GHz receiver" && ctx.observations[0].percent == 40 &&
+           !ctx.observations[0].charging);
+    assert(ctx.observations[1].via == L"USB cable" && ctx.observations[1].percent == 41 &&
+           ctx.observations[1].connected && ctx.observations[1].charging);
+    assert(ctx.observations[0].identity.legacyKey == L"ninjutso:1915:AE1C" &&
+           ctx.observations[1].identity.legacyKey == L"ninjutso:1915:AE11");
+    assert(ctx.observations[0].identity.instance != ctx.observations[1].identity.instance);
 
     // A receiver claimed by an earlier poll does not stop the cable from being read.
     replies = { Status(55, true, false) };
@@ -145,6 +165,21 @@ int main() {
     ctx.colls = { Collection(), Cable() };
     ctx.Claim(0x1915, 0xAE1C);
     PollNinjutso(ctx);
-    assert(ctx.out.size() == 1 && ctx.out[0].via == L"USB cable" && ctx.out[0].percent == 55 && queries == 1);
+    assert(ctx.observations.size() == 1 && ctx.observations[0].via == L"USB cable" &&
+           ctx.observations[0].percent == 55 && queries == 1);
+
+    // Two identical Sora V2 receivers: both report, each with its own stable instance hint while
+    // the shared legacy model key stays the same.
+    ctx = Poll({ Status(40), Status(41, true, true) }, { SoraReceiver(L"7&11111111"), SoraReceiver(L"7&22222222") });
+    assert(ctx.observations.size() == 2 && queries == 2 && ctx.IsClaimed(0x1915, 0xAE1C));
+    assert(ctx.observations[0].percent == 40 && !ctx.observations[0].charging);
+    assert(ctx.observations[1].percent == 41 && ctx.observations[1].charging);
+    for (const auto& o : ctx.observations) {
+        assert(o.identity.source == DeviceSource::Builtin);
+        assert(o.identity.vid == 0x1915 && o.identity.pid == 0xAE1C);
+        assert(o.identity.legacyKey == L"ninjutso:1915:AE1C" && !o.identity.instance.empty());
+        assert(ctx.IsInstanceClaimed(o.identity.instance));
+    }
+    assert(ctx.observations[0].identity.instance != ctx.observations[1].identity.instance);
     puts("Ninjutso driver tests passed");
 }
