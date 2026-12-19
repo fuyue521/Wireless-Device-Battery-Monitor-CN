@@ -56,18 +56,22 @@ void Connected(const std::vector<BYTE>& reply, int percent, bool cable, bool cha
     auto ctx = Context(cable);
     replies = { reply };
     PollMachenike(ctx);
-    CHECK(ctx.out.size() == 1);
+    CHECK(ctx.observations.size() == 1);
     CHECK(ctx.IsClaimed(0x248A, cable ? 0xFF4E : 0xFF4C));
     CHECK(opens == 1 && sends == 1);
-    if (ctx.out.size() == 1) {
-        const auto& s = ctx.out[0];
-        CHECK(s.percent == percent && s.charging == charging && s.connected && !s.asleep);
-        CHECK(s.kind == DeviceKind::Mouse);
-        CHECK(s.name == L"Machenike L7 Arctic / L7 Mix");
-        CHECK(s.via == (cable ? L"USB cable" : L"2.4 GHz receiver"));
+    if (ctx.observations.size() == 1) {
+        const auto& o = ctx.observations[0];
+        CHECK(o.percent == percent && o.charging == charging && o.connected && !o.asleep);
+        CHECK(o.kind == DeviceKind::Mouse);
+        CHECK(o.name == L"Machenike L7 Arctic / L7 Mix");
+        CHECK(o.via == (cable ? L"USB cable" : L"2.4 GHz receiver"));
+        CHECK(o.identity.source == DeviceSource::Builtin);
+        CHECK(o.identity.vid == 0x248A && o.identity.pid == (cable ? 0xFF4E : 0xFF4C));
+        CHECK(o.identity.legacyKey == L"machenike:l7" && o.identity.instance.empty());
+        CHECK(o.graceSec == (cable ? 0 : 1800));
         auto before = opens;
         PollMachenike(ctx);
-        CHECK(opens == before && ctx.out.size() == 1);
+        CHECK(opens == before && ctx.observations.size() == 1);
     }
 }
 }  // namespace
@@ -112,20 +116,29 @@ int main() {
     auto ctx = Context();
     replies = { kOffline };
     PollMachenike(ctx);
-    CHECK(ctx.out.size() == 1);
-    if (ctx.out.size() == 1) CHECK(!ctx.out[0].connected && ctx.out[0].percent == -1 && !ctx.out[0].charging);
+    CHECK(ctx.observations.size() == 1);
+    if (ctx.observations.size() == 1) {
+        const auto& o = ctx.observations[0];
+        CHECK(!o.connected && o.percent == -1 && !o.charging);
+        CHECK(o.identity.legacyKey == L"machenike:l7" && o.graceSec == 1800);
+    }
 
     current = "cable wins, receiver suppressed, stable identity";
     ctx = Context(true);
     ctx.colls.push_back(Collection());
     replies = { kCable };
     PollMachenike(ctx);
-    CHECK(ctx.out.size() == 1 && sends == 1 && ctx.IsClaimed(0x248A, 0xFF4C));
-    std::wstring cableKey = ctx.out.empty() ? L"" : ctx.out[0].key;
+    CHECK(ctx.observations.size() == 1 && sends == 1 && ctx.IsClaimed(0x248A, 0xFF4C));
+    std::wstring cableKey = ctx.observations.empty() ? L"" : ctx.observations[0].identity.legacyKey;
     ctx = Context();
     replies = { kWireless };
     PollMachenike(ctx);
-    if (ctx.out.size() == 1) CHECK(ctx.out[0].key == cableKey);
+    if (ctx.observations.size() == 1) {
+        const auto& o = ctx.observations[0];
+        CHECK(o.identity.legacyKey == cableKey);
+        CHECK(o.identity.source == DeviceSource::Builtin && o.identity.vid == 0x248A && o.identity.pid == 0xFF4C);
+        CHECK(o.identity.instance.empty() && o.graceSec == 1800);
+    }
 
     current = "strict identity and collection, no device commands";
     for (int field = 0; field < 8; ++field) {
@@ -143,12 +156,12 @@ int main() {
         }
         replies = { kWireless };
         PollMachenike(ctx);
-        CHECK(ctx.out.empty() && ctx.claimed.empty() && opens == 0 && sends == 0);
+        CHECK(ctx.observations.empty() && ctx.claimed.empty() && ctx.claimedInstances.empty() && opens == 0 && sends == 0);
     }
     ctx = Context();
     product = L"Unrelated mouse";
     PollMachenike(ctx);
-    CHECK(opens == 0 && ctx.claimed.empty());
+    CHECK(opens == 0 && ctx.claimed.empty() && ctx.observations.empty());
 
     current = "malformed reply skipped before valid status";
     auto wrongReport = kWireless, wrongCommand = kWireless, wrongDevice = kWireless, wrongMode = kWireless;
@@ -162,22 +175,22 @@ int main() {
     ctx = Context();
     replies = { wrongReport, wrongCommand, wrongDevice, wrongMode, badPercent, badCharge, std::vector<BYTE>(12), kWireless };
     PollMachenike(ctx);
-    CHECK(ctx.out.size() == 1 && reads >= 8);
-    if (ctx.out.size() == 1) CHECK(ctx.out[0].percent == 64);
+    CHECK(ctx.observations.size() == 1 && reads >= 8);
+    if (ctx.observations.size() == 1) CHECK(ctx.observations[0].percent == 64);
 
     current = "wrong cable collection rejected";
     ctx = Context(true);
     ctx.colls[0].iface = 1;
     PollMachenike(ctx);
-    CHECK(opens == 0 && ctx.claimed.empty());
+    CHECK(opens == 0 && ctx.claimed.empty() && ctx.observations.empty());
 
     current = "known mouse reserved after transport failure, no Ajazz probing";
     ctx = Context(); openOk = false;
     PollMachenike(ctx);
-    CHECK(ctx.out.empty() && sends == 0 && ctx.IsClaimed(0x248A, 0xFF4C));
+    CHECK(ctx.observations.empty() && sends == 0 && ctx.IsClaimed(0x248A, 0xFF4C));
     ctx = Context(); sendOk = false;
     PollMachenike(ctx);
-    CHECK(ctx.out.empty() && sends == 1 && reads == 0 && ctx.IsClaimed(0x248A, 0xFF4C));
+    CHECK(ctx.observations.empty() && sends == 1 && reads == 0 && ctx.IsClaimed(0x248A, 0xFF4C));
 
     current = "missing or continuously unrelated reply has bounded deadline";
     for (bool unrelated : { false, true }) {
@@ -186,7 +199,7 @@ int main() {
         auto start = GetTickCount64();
         PollMachenike(ctx);
         CHECK(GetTickCount64() - start < 800);
-        CHECK(ctx.out.empty() && sends == 1 && ctx.IsClaimed(0x248A, 0xFF4C));
+        CHECK(ctx.observations.empty() && sends == 1 && ctx.IsClaimed(0x248A, 0xFF4C));
     }
     if (failures) { std::printf("Machenike: %d failed checks\n", failures); return 1; }
     std::puts("Machenike driver tests passed (captured replies, strict matching, zero, charging, offline, dedup, malformed, deadline).");

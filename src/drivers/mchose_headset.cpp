@@ -72,28 +72,37 @@ Reply QueryV9Pro2(const HidColl& c, int& percent, bool& charging) {
 
 void PollMchoseHeadset(PollContext& ctx) {
     if (ctx.IsClaimed(kMchoseVid, kV9Pro2Pid)) return;
+    bool any = false;
     for (const HidColl* c : ctx.Find(kMchoseVid, kV9Pro2Pid, [](const HidColl& c) {
              return c.page() == 0xFF07 && c.usage() == 0x0222 && c.outLen() >= 64 && c.inLen() >= 64;
          })) {
+        // Each dongle exposes its own vendor collection, so every one is a distinct instance.
+        std::wstring instance = Hex4(kMchoseVid) + L":" + Hex4(kV9Pro2Pid) + L":" + c->path;
+        if (ctx.IsInstanceClaimed(instance)) continue;
         int pct = -1;
         bool chg = false;
         Reply got = QueryV9Pro2(*c, pct, chg);
         if (got == Reply::None) continue;
 
-        DeviceStatus s;
-        s.key = L"mchose:v9pro2";
-        s.name = HidProduct(*c);
-        if (s.name.empty()) s.name = L"MCHOSE V9 Pro 2";
-        s.kind = DeviceKind::Headset;
-        s.via = L"2.4 GHz receiver";
+        DeviceObservation o;
+        o.identity.source = DeviceSource::Builtin;
+        o.identity.vid = kMchoseVid;
+        o.identity.pid = kV9Pro2Pid;
+        o.identity.instance = instance;
+        o.identity.legacyKey = L"mchose:v9pro2";
+        o.name = HidProduct(*c);
+        if (o.name.empty()) o.name = L"MCHOSE V9 Pro 2";
+        o.kind = DeviceKind::Headset;
+        o.via = L"2.4 GHz receiver";
         if (got == Reply::Off) {
-            s.asleep = true;  // the dongle answered, the headset is off or asleep: keep the last value
+            o.asleep = true;  // the dongle answered, the headset is off or asleep: keep the last value
         } else {
-            s.percent = pct;
-            s.charging = chg;
+            o.percent = pct;
+            o.charging = chg;
         }
-        s.graceSec = 1800;
-        ctx.Add(s, kMchoseVid, kV9Pro2Pid);
-        break;
+        o.graceSec = 1800;
+        ctx.Add(o, instance);
+        any = true;
     }
+    if (any) ctx.Claim(kMchoseVid, kV9Pro2Pid);
 }

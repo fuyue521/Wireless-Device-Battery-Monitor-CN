@@ -75,13 +75,16 @@ int main() {
         ctx.colls = { Collection(0x3002, 33), Collection(0x3009, 65) };
         replies = { StartReply(), BatteryReply(64, 0) };
         PollPmoWave75(ctx);
-        assert(ctx.out.size() == 1);
+        assert(ctx.observations.size() == 1);
         assert(openedPids.size() == 1 && openedPids[0] == 0x3009);
         assert(ctx.IsClaimed(0x36B0, 0x3009) && ctx.IsClaimed(0x36B0, 0x3002));
-        const auto& s = ctx.out[0];
-        assert(s.key == L"pmo:3002" && s.name == L"PMOKEY WAVE 75");
-        assert(s.kind == DeviceKind::Keyboard && s.via == L"USB cable");
-        assert(s.percent == 64 && s.charging && s.graceSec == 1800 && s.vid == 0x36B0);
+        const auto& o = ctx.observations[0];
+        assert(o.identity.source == DeviceSource::Builtin);
+        assert(o.identity.vid == 0x36B0 && o.identity.pid == 0x3009);
+        assert(o.identity.legacyKey == L"pmo:3002" && o.identity.instance.empty());
+        assert(o.name == L"PMOKEY WAVE 75");
+        assert(o.kind == DeviceKind::Keyboard && o.via == L"USB cable");
+        assert(o.percent == 64 && o.charging && o.graceSec == 1800);
         // Must send START, QUERY, and STOP_COMM.
         assert(writes.size() == 3);
         assert(writes[0] == (std::vector<BYTE>{ 0x00, 0xAA, 0x10 }));
@@ -96,7 +99,7 @@ int main() {
         ctx.colls = { Collection(0x3009, 65) };
         replies = { StartReply(), BatteryReply(100, 0) };
         PollPmoWave75(ctx);
-        assert(ctx.out.size() == 1 && ctx.out[0].percent == 100 && !ctx.out[0].charging);
+        assert(ctx.observations.size() == 1 && ctx.observations[0].percent == 100 && !ctx.observations[0].charging);
     }
 
     // 3. 2.4 GHz receiver (36B0:3002) reports wireless battery, charging flag, and graceSec = 1800.
@@ -106,10 +109,13 @@ int main() {
         ctx.colls = { Collection(0x3002, 33) };
         replies = { StartReply(), BatteryReply(65, 0) };
         PollPmoWave75(ctx);
-        assert(ctx.out.size() == 1 && ctx.IsClaimed(0x36B0, 0x3002));
-        const auto& s = ctx.out[0];
-        assert(s.key == L"pmo:3002" && s.via == L"2.4 GHz receiver");
-        assert(s.percent == 65 && !s.charging && s.graceSec == 1800);
+        assert(ctx.observations.size() == 1 && ctx.IsClaimed(0x36B0, 0x3002));
+        const auto& o = ctx.observations[0];
+        assert(o.identity.source == DeviceSource::Builtin);
+        assert(o.identity.vid == 0x36B0 && o.identity.pid == 0x3002);
+        assert(o.identity.legacyKey == L"pmo:3002" && o.identity.instance.empty());
+        assert(o.via == L"2.4 GHz receiver");
+        assert(o.percent == 65 && !o.charging && o.graceSec == 1800);
     }
 
     // 4. Unrelated reports and failed status (0x0F) are skipped before a valid reply.
@@ -120,7 +126,7 @@ int main() {
         std::vector<BYTE> noise = { 0x01, 0x02, 0x03 };
         replies = { noise, StartReply(), BatteryReply(50, 0, 0x0F), BatteryReply(72, 1, 0x55) };
         PollPmoWave75(ctx);
-        assert(ctx.out.size() == 1 && ctx.out[0].percent == 72 && ctx.out[0].charging);
+        assert(ctx.observations.size() == 1 && ctx.observations[0].percent == 72 && ctx.observations[0].charging);
     }
 
     // 5. Non-matching HID collections are ignored without opening.
@@ -132,7 +138,7 @@ int main() {
             Collection(0x3009, 9, 0xFF60, 0x0061),
         };
         PollPmoWave75(ctx);
-        assert(ctx.out.empty() && openedPids.empty());
+        assert(ctx.observations.empty() && openedPids.empty());
     }
 
     puts("PMOKEY WAVE 75 driver tests passed");

@@ -46,11 +46,13 @@ void PollNzxt(PollContext& ctx) {
     bool any = false, have = false;
     int percent = -1, mv = 0;
     bool charging = false;
+    USHORT activePid = 0;  // the link that supplied the reading (or the first link present)
     for (USHORT pid : { kCable, kReceiver }) {
         if (ctx.IsClaimed(kVid, pid)) continue;
         auto colls = ctx.Find(kVid, pid, [](const HidColl& c) { return c.page() == 0xFFCA && c.usage() == 0x0001; });
         if (colls.empty()) continue;
         any = true;
+        if (!activePid) activePid = pid;
         ctx.Claim(kVid, pid);
         for (const HidColl* c : colls) {
             int p = -1, v = 0;
@@ -59,22 +61,28 @@ void PollNzxt(PollContext& ctx) {
             percent = p;
             mv = v;
             charging = ch;
+            activePid = pid;
             have = true;
         }
     }
     if (!any) return;
-    DeviceStatus s;
-    s.key = L"nzxt:2101";
-    s.name = L"NZXT Lift Elite";
-    s.kind = DeviceKind::Mouse;
-    s.via = L"2.4 GHz receiver";
-    s.graceSec = 1800;
+    // The mouse is reported once whether it answers through the cable or the receiver, so the
+    // observation stays single-instance and keeps the existing "nzxt:2101" key.
+    DeviceObservation o;
+    o.identity.source = DeviceSource::Builtin;
+    o.identity.vid = kVid;
+    o.identity.pid = activePid ? activePid : kReceiver;
+    o.identity.legacyKey = L"nzxt:" + Hex4(kReceiver);
+    o.name = L"NZXT Lift Elite";
+    o.kind = DeviceKind::Mouse;
+    o.via = L"2.4 GHz receiver";
+    o.graceSec = 1800;
     if (have) {
-        s.percent = percent;
-        s.charging = charging;
-        if (mv >= 3000 && mv <= 4500) s.millivolts = mv;
+        o.percent = percent;
+        o.charging = charging;
+        if (mv >= 3000 && mv <= 4500) o.millivolts = mv;
     } else {
-        s.asleep = true;  // mouse off, or NZXT CAM holds the dongle: keep the last value
+        o.asleep = true;  // mouse off, or NZXT CAM holds the dongle: keep the last value
     }
-    ctx.out.push_back(s);
+    ctx.Add(o);
 }

@@ -19,6 +19,7 @@
 #include "drivers.h"
 
 #include <algorithm>
+#include <cwctype>
 
 namespace {
 
@@ -33,6 +34,26 @@ const Product kProducts[] = {
 };
 
 enum class Reply { Battery, Offline, None };
+
+// Stable key of the physical mouse a collection belongs to: strips interface/collection numbers
+// from a standard HID path so the vendor collections on interfaces 2 and 3 of one dongle group
+// together while two identical dongles stay apart. Paths of another shape are used verbatim.
+std::wstring PhysicalDeviceKey(const HidColl& c) {
+    std::wstring p = c.path;
+    for (auto& ch : p) ch = (wchar_t)towlower(ch);
+    size_t a = p.find(L'#');
+    size_t b = a == std::wstring::npos ? a : p.find(L'#', a + 1);
+    size_t e = b == std::wstring::npos ? b : p.find(L'#', b + 1);
+    if (e == std::wstring::npos) return p;
+    std::wstring hw = p.substr(a + 1, b - a - 1), inst = p.substr(b + 1, e - b - 1);
+    size_t cut = hw.find(L"&mi_");
+    size_t col = hw.find(L"&col");
+    if (col != std::wstring::npos && (cut == std::wstring::npos || col < cut)) cut = col;
+    if (cut != std::wstring::npos) hw.erase(cut);
+    size_t amp = inst.rfind(L'&');
+    if (amp != std::wstring::npos) inst.erase(amp);
+    return hw + L"#" + inst;
+}
 
 // Reads the battery percent into `pct`. Offline = the dongle answered that the mouse is not linked.
 Reply ReadBattery(HidDev& d, int& pct) {
@@ -71,31 +92,53 @@ void PollPulsar(PollContext& ctx) {
     for (const Product& prod : kProducts) {
         if (ctx.IsClaimed(kVid, prod.pid)) continue;
         auto colls = ctx.Find(kVid, prod.pid, [](const HidColl& c) { return c.featLen() >= 65; });
-        std::sort(colls.begin(), colls.end(), [](const HidColl* a, const HidColl* b) { return a->iface > b->iface; });
+        // Stable so identical interfaces keep the enumeration order (and instance order stays stable).
+        std::stable_sort(colls.begin(), colls.end(), [](const HidColl* a, const HidColl* b) { return a->iface > b->iface; });
+        // Group the vendor collections on interfaces 2 and 3 into one physical mouse, and report
+        // every physical instance so a second identical dongle is not skipped.
+        struct Group { std::wstring key; std::vector<const HidColl*> colls; };
+        std::vector<Group> groups;
         for (const HidColl* c : colls) {
-            HidDev d;
-            if (!d.OpenFeatureOnly(*c)) continue;
-            int pct = -1;
-            Reply rep = ReadBattery(d, pct);
-            if (rep == Reply::None) continue;
-            DeviceStatus s;
-            s.key = L"pulsar:" + Hex4(prod.pid);
-            s.kind = DeviceKind::Mouse;
-            if (prod.cable) {
-                s.name = prod.name;
-                s.via = L"USB cable";
-                s.charging = true;
-            } else {
-                std::wstring n = HidProduct(*c);
-                bool generic = n.empty() || n.find(L"Dongle") != std::wstring::npos ||
-                               n.find(L"Receiver") != std::wstring::npos;
-                s.name = generic ? L"Pulsar wireless mouse" : n;  // the dongles are shared by several models
-                s.via = L"2.4 GHz receiver";
-                s.connected = rep == Reply::Battery && pct > 0;
-            }
-            if (rep == Reply::Battery && (pct > 0 || prod.cable)) s.percent = pct;
-            ctx.Add(s, kVid, prod.pid);
-            break;
+            std::wstring key = PhysicalDeviceKey(*c);
+            auto it = std::find_if(groups.begin(), groups.end(), [&](const Group& g) { return g.key == key; });
+            if (it == groups.end()) groups.push_back({ key, { c } });
+            else it->colls.push_back(c);
         }
+        bool any = false;
+        for (const Group& group : groups) {
+            std::wstring instance = Hex4(kVid) + L":" + Hex4(prod.pid) + L":" + group.key;
+            if (ctx.IsInstanceClaimed(instance)) continue;
+            for (const HidColl* c : group.colls) {
+                HidDev d;
+                if (!d.OpenFeatureOnly(*c)) continue;
+                int pct = -1;
+                Reply rep = ReadBattery(d, pct);
+                if (rep == Reply::None) continue;
+                DeviceObservation o;
+                o.identity.source = DeviceSource::Builtin;
+                o.identity.vid = kVid;
+                o.identity.pid = prod.pid;
+                o.identity.instance = instance;
+                o.identity.legacyKey = L"pulsar:" + Hex4(prod.pid);
+                o.kind = DeviceKind::Mouse;
+                if (prod.cable) {
+                    o.name = prod.name;
+                    o.via = L"USB cable";
+                    o.charging = true;
+                } else {
+                    std::wstring n = HidProduct(*c);
+                    bool generic = n.empty() || n.find(L"Dongle") != std::wstring::npos ||
+                                   n.find(L"Receiver") != std::wstring::npos;
+                    o.name = generic ? L"Pulsar wireless mouse" : n;  // the dongles are shared by several models
+                    o.via = L"2.4 GHz receiver";
+                    o.connected = rep == Reply::Battery && pct > 0;
+                }
+                if (rep == Reply::Battery && (pct > 0 || prod.cable)) o.percent = pct;
+                ctx.Add(o, instance);
+                any = true;
+                break;
+            }
+        }
+        if (any) ctx.Claim(kVid, prod.pid);
     }
 }

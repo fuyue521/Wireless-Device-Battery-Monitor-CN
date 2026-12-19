@@ -81,6 +81,24 @@ PollContext PollTenRun(std::deque<std::vector<BYTE>> data, HidColl c = TenColl()
     PollNinjutso(ctx);
     return ctx;
 }
+
+PollContext PollTenMulti(std::deque<std::vector<BYTE>> data, std::vector<HidColl> colls) {
+    replies = std::move(data);
+    writes.clear();
+    opens = 0;
+    queries = 0;
+    featureReads = 0;
+    PollContext ctx;
+    ctx.colls = std::move(colls);
+    PollNinjutso(ctx);
+    return ctx;
+}
+
+HidColl TenReceiver(const std::wstring& instance, USHORT pid = 0xEB01) {
+    HidColl c = TenColl(pid);
+    c.path = L"\\\\?\\hid#vid_093a&pid_" + Hex4(pid) + L"&mi_01&col01#" + instance + L"&0&0000#{guid}";
+    return c;
+}
 }  // namespace
 
 bool HidDev::OpenFeatureOnly(const HidColl& c) {
@@ -129,34 +147,40 @@ std::wstring Hex4(USHORT value) {
 
 int main() {
     auto ctx = Poll({ Status(32) });
-    assert(ctx.out.size() == 1 && ctx.IsClaimed(0x1915, 0xAE1C));
-    const auto& s = ctx.out[0];
-    assert(s.percent == 32 && s.connected && !s.charging);
-    assert(s.name == L"Ninjutso Sora V2" && s.key == L"ninjutso:1915:AE1C");
-    assert(s.kind == DeviceKind::Mouse && s.via == L"2.4 GHz receiver");
+    assert(ctx.observations.size() == 1 && ctx.IsClaimed(0x1915, 0xAE1C));
+    {
+        const auto& o = ctx.observations[0];
+        assert(o.percent == 32 && o.connected && !o.charging);
+        assert(o.name == L"Ninjutso Sora V2" && o.identity.legacyKey == L"ninjutso:1915:AE1C");
+        assert(o.identity.source == DeviceSource::Builtin);
+        assert(o.identity.vid == 0x1915 && o.identity.pid == 0xAE1C);
+        assert(!o.identity.instance.empty() && ctx.IsInstanceClaimed(o.identity.instance));
+        assert(o.kind == DeviceKind::Mouse && o.via == L"2.4 GHz receiver");
+    }
     assert(queries == 1);
     int before = opens;
     PollNinjutso(ctx);
-    assert(opens == before && ctx.out.size() == 1);
+    assert(opens == before && ctx.observations.size() == 1);
 
     ctx = Poll({ Status(0, true) });
-    assert(ctx.out.size() == 1 && ctx.out[0].percent == 100 && ctx.out[0].charging);
+    assert(ctx.observations.size() == 1 && ctx.observations[0].percent == 100 && ctx.observations[0].charging);
     ctx = Poll({ Status(32, true, false), Status(31) });
-    assert(ctx.out.size() == 1 && ctx.out[0].percent == 31 && queries == 2);
+    assert(ctx.observations.size() == 1 && ctx.observations[0].percent == 31 && queries == 2);
     ctx = Poll({ Status(0, true, false), Status(0, true, false), Status(0, true, false), Status(0, true, false) });
-    assert(ctx.out.size() == 1 && !ctx.out[0].connected && !ctx.out[0].charging && ctx.out[0].percent == -1);
+    assert(ctx.observations.size() == 1 && !ctx.observations[0].connected && !ctx.observations[0].charging &&
+           ctx.observations[0].percent == -1);
     assert(queries == 4);
 
     auto wrongId = Status(32), wrongCommand = Status(32);
     wrongId[0] = 4;
     wrongCommand[1] = 0x28;
     ctx = Poll({ wrongId, wrongCommand, std::vector<BYTE>(12), Status(101) });
-    assert(ctx.out.empty() && ctx.claimed.empty() && queries == 4);
+    assert(ctx.observations.empty() && ctx.claimed.empty() && ctx.claimedInstances.empty() && queries == 4);
     ctx = Poll({});
-    assert(ctx.out.empty() && ctx.claimed.empty() && queries == 4);
+    assert(ctx.observations.empty() && ctx.claimed.empty() && queries == 4);
     sendOk = false;
     ctx = Poll({ Status(32) });
-    assert(ctx.out.empty() && queries == 1);
+    assert(ctx.observations.empty() && queries == 1);
     sendOk = true;
 
     ctx = {};
@@ -170,44 +194,52 @@ int main() {
     ctx.colls = { otherVendor, otherProduct, otherPage, otherUsage, shortReport };
     before = opens;
     PollNinjutso(ctx);
-    assert(opens == before && ctx.out.empty());
+    assert(opens == before && ctx.observations.empty());
 
     // Ninjutso Ten / Ten Air (093A:EB01 receiver, 093A:E020 cable)
     ctx = PollTenRun({ TenReply(0x13, 1), TenReply(0x12, 67), TenReply(0x11, 0) });
-    CHECK(ctx.out.size() == 1 && ctx.IsClaimed(0x093A, 0xEB01));
-    CHECK(ctx.out[0].percent == 67 && !ctx.out[0].charging && ctx.out[0].connected);
-    CHECK(ctx.out[0].name == L"Ninjutso Ten Air" && ctx.out[0].kind == DeviceKind::Mouse);
-    CHECK(ctx.out[0].via == L"2.4 GHz receiver" && ctx.out[0].key == L"ninjutso-ten:EB01");
+    CHECK(ctx.observations.size() == 1 && ctx.IsClaimed(0x093A, 0xEB01));
+    CHECK(ctx.observations[0].percent == 67 && !ctx.observations[0].charging && ctx.observations[0].connected);
+    CHECK(ctx.observations[0].name == L"Ninjutso Ten Air" && ctx.observations[0].kind == DeviceKind::Mouse);
+    CHECK(ctx.observations[0].via == L"2.4 GHz receiver" &&
+          ctx.observations[0].identity.legacyKey == L"ninjutso-ten:EB01");
+    CHECK(ctx.observations[0].identity.source == DeviceSource::Builtin);
+    CHECK(ctx.observations[0].identity.vid == 0x093A && ctx.observations[0].identity.pid == 0xEB01);
+    CHECK(!ctx.observations[0].identity.instance.empty() &&
+          ctx.IsInstanceClaimed(ctx.observations[0].identity.instance));
     CHECK(writes.size() == 3 && writes[0][1] == 0x13 && writes[1][1] == 0x12 && writes[2][1] == 0x11);
 
     ctx = PollTenRun({ TenReply(0x13, 0), TenReply(0x12, 67), TenReply(0x11, 0) });
-    CHECK(ctx.out.empty() && ctx.claimed.empty() && writes.size() == 1);
+    CHECK(ctx.observations.empty() && ctx.claimed.empty() && ctx.claimedInstances.empty() && writes.size() == 1);
     ctx = PollTenRun({ TenReply(0x13, 1), TenReply(0x12, 101), TenReply(0x11, 0) });
-    CHECK(ctx.out.empty() && ctx.claimed.empty());
+    CHECK(ctx.observations.empty() && ctx.claimed.empty() && ctx.claimedInstances.empty());
     ctx = PollTenRun({ { 0x06, 0 }, TenReply(0x13, 1), TenReply(0x12, 20), TenReply(0x11, 1) });
-    CHECK(ctx.out.size() == 1 && ctx.out[0].charging && writes.size() == 3);
+    CHECK(ctx.observations.size() == 1 && ctx.observations[0].charging && writes.size() == 3);
 
     for (BYTE pct : { 0, 100 }) {
         ctx = PollTenRun({ TenReply(0x13, 1), TenReply(0x12, pct), TenReply(0x11, 1) }, TenColl(0xE020));
-        CHECK(ctx.out.size() == 1 && ctx.out[0].percent == pct && ctx.out[0].charging);
-        CHECK(ctx.out[0].via == L"USB cable" && ctx.IsClaimed(0x093A, 0xE020));
+        CHECK(ctx.observations.size() == 1 && ctx.observations[0].percent == pct && ctx.observations[0].charging);
+        CHECK(ctx.observations[0].via == L"USB cable" && ctx.IsClaimed(0x093A, 0xE020));
+        CHECK(ctx.observations[0].identity.legacyKey == L"ninjutso-ten:E020" &&
+              ctx.observations[0].identity.pid == 0xE020);
     }
 
     auto tenWrongId = TenReply(0x13, 1);
     tenWrongId[0] = 7;
     for (auto bad : std::vector<std::vector<BYTE>>{ {}, { 0x06 }, tenWrongId, TenReply(0x12, 1), std::vector<BYTE>(17, 0) }) {
         ctx = PollTenRun({ bad, bad, bad, TenReply(0x13, 1) });
-        CHECK(ctx.out.empty() && ctx.claimed.empty() && writes.size() == 1 && featureReads == 3);
+        CHECK(ctx.observations.empty() && ctx.claimed.empty() && ctx.claimedInstances.empty() &&
+              writes.size() == 1 && featureReads == 3);
     }
     ctx = PollTenRun({});
-    CHECK(ctx.out.empty() && ctx.claimed.empty() && featureReads == 3);
+    CHECK(ctx.observations.empty() && ctx.claimed.empty() && featureReads == 3);
     sendOk = false;
     ctx = PollTenRun({});
-    CHECK(ctx.out.empty() && featureReads == 0 && writes.size() == 1);
+    CHECK(ctx.observations.empty() && featureReads == 0 && writes.size() == 1);
     sendOk = true;
     openOk = false;
     ctx = PollTenRun({});
-    CHECK(ctx.out.empty() && writes.empty());
+    CHECK(ctx.observations.empty() && writes.empty());
     openOk = true;
 
     for (int variant = 0; variant < 7; ++variant) {
@@ -220,7 +252,7 @@ int main() {
         if (variant == 5) c.caps.FeatureReportByteLength = 64;
         if (variant == 6) c.caps.FeatureReportByteLength = 0;
         ctx = PollTenRun({}, c);
-        CHECK(opens == 0 && writes.empty() && ctx.claimed.empty());
+        CHECK(opens == 0 && writes.empty() && ctx.claimed.empty() && ctx.observations.empty());
     }
 
     ctx = {};
@@ -229,6 +261,23 @@ int main() {
     opens = 0;
     PollNinjutso(ctx);
     CHECK(opens == 0);
+
+    // Two identical Ten receivers: both report, each with its own stable instance hint while the
+    // shared legacy model key stays the same.
+    ctx = PollTenMulti({ TenReply(0x13, 1), TenReply(0x12, 67), TenReply(0x11, 0),
+                         TenReply(0x13, 1), TenReply(0x12, 42), TenReply(0x11, 1) },
+                       { TenReceiver(L"7&11111111"), TenReceiver(L"7&22222222") });
+    CHECK(ctx.observations.size() == 2 && writes.size() == 6);
+    CHECK(ctx.observations[0].percent == 67 && !ctx.observations[0].charging);
+    CHECK(ctx.observations[1].percent == 42 && ctx.observations[1].charging);
+    for (const auto& o : ctx.observations) {
+        CHECK(o.identity.source == DeviceSource::Builtin);
+        CHECK(o.identity.vid == 0x093A && o.identity.pid == 0xEB01);
+        CHECK(o.identity.legacyKey == L"ninjutso-ten:EB01" && !o.identity.instance.empty());
+        CHECK(ctx.IsInstanceClaimed(o.identity.instance));
+    }
+    CHECK(ctx.observations[0].identity.instance != ctx.observations[1].identity.instance);
+    CHECK(ctx.IsClaimed(0x093A, 0xEB01));
 
     puts("Ninjutso driver tests passed");
 }

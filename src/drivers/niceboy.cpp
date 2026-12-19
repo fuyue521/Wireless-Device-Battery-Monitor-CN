@@ -12,6 +12,9 @@
 // this exact product id is matched.
 #include "drivers.h"
 
+#include <algorithm>
+#include <cwctype>
+
 namespace {
 constexpr USHORT kVendor = 0x248A, kMw400Receiver = 0xFA02;
 constexpr BYTE kReport = 0x05;
@@ -42,30 +45,70 @@ bool ReadBatteryReply(HidDev& d, std::vector<BYTE>& r) {
         if (IsBatteryReply(r)) return true;
     }
 }
+
+// Stable key of the physical receiver a collection belongs to: strips interface/collection
+// numbers from a standard HID path so several collections of one receiver group together while
+// two identical receivers stay apart. Paths of another shape are used verbatim.
+std::wstring PhysicalDeviceKey(const HidColl& c) {
+    std::wstring p = c.path;
+    for (auto& ch : p) ch = (wchar_t)towlower(ch);
+    size_t a = p.find(L'#');
+    size_t b = a == std::wstring::npos ? a : p.find(L'#', a + 1);
+    size_t e = b == std::wstring::npos ? b : p.find(L'#', b + 1);
+    if (e == std::wstring::npos) return p;
+    std::wstring hw = p.substr(a + 1, b - a - 1), inst = p.substr(b + 1, e - b - 1);
+    size_t cut = hw.find(L"&mi_");
+    size_t col = hw.find(L"&col");
+    if (col != std::wstring::npos && (cut == std::wstring::npos || col < cut)) cut = col;
+    if (cut != std::wstring::npos) hw.erase(cut);
+    size_t amp = inst.rfind(L'&');
+    if (amp != std::wstring::npos) inst.erase(amp);
+    return hw + L"#" + inst;
+}
 }  // namespace
 
 void PollNiceboy(PollContext& ctx) {
     if (ctx.IsClaimed(kVendor, kMw400Receiver)) return;
+    struct Group { std::wstring key; std::vector<const HidColl*> colls; };
+    std::vector<Group> groups;
     for (const HidColl* c : ctx.Find(kVendor, kMw400Receiver, IsVendorCollection)) {
-        HidDev d;
-        if (!d.Open(*c)) continue;
-        d.Flush();
-        std::vector<BYTE> r;
-        if (!d.Write({ kReport, 0x24, 0xFA, 0x48 }) || !ReadBatteryReply(d, r)) continue;
-        DeviceStatus s;
-        s.key = L"niceboy:" + Hex4(kMw400Receiver);
-        s.name = L"Niceboy MW400";
-        s.kind = DeviceKind::Mouse;
-        s.via = L"2.4 GHz receiver";
-        s.graceSec = 1800;
-        if ((r[4] | r[5] | r[6]) == 0) {
-            s.asleep = true;  // receiver answered, mouse asleep or off: keep the last level
-        } else {
-            s.millivolts = (r[4] | (r[5] << 8)) * 990 / 240;
-            s.percent = PercentFromMillivolts(s.millivolts);
-            s.charging = r[6] != 0;
-        }
-        ctx.Add(s, kVendor, kMw400Receiver);
-        break;
+        std::wstring key = PhysicalDeviceKey(*c);
+        auto it = std::find_if(groups.begin(), groups.end(), [&](const Group& g) { return g.key == key; });
+        if (it == groups.end()) groups.push_back({ key, { c } });
+        else it->colls.push_back(c);
     }
+    bool any = false;
+    // Each 248A:FA02 receiver exposes one vendor collection: every receiver is its own instance.
+    for (const Group& group : groups) {
+        std::wstring instance = Hex4(kVendor) + L":" + Hex4(kMw400Receiver) + L":" + group.key;
+        if (ctx.IsInstanceClaimed(instance)) continue;
+        for (const HidColl* c : group.colls) {
+            HidDev d;
+            if (!d.Open(*c)) continue;
+            d.Flush();
+            std::vector<BYTE> r;
+            if (!d.Write({ kReport, 0x24, 0xFA, 0x48 }) || !ReadBatteryReply(d, r)) continue;
+            DeviceObservation o;
+            o.identity.source = DeviceSource::Builtin;
+            o.identity.vid = kVendor;
+            o.identity.pid = kMw400Receiver;
+            o.identity.instance = instance;
+            o.identity.legacyKey = L"niceboy:" + Hex4(kMw400Receiver);
+            o.name = L"Niceboy MW400";
+            o.kind = DeviceKind::Mouse;
+            o.via = L"2.4 GHz receiver";
+            o.graceSec = 1800;
+            if ((r[4] | r[5] | r[6]) == 0) {
+                o.asleep = true;  // receiver answered, mouse asleep or off: keep the last level
+            } else {
+                o.millivolts = (r[4] | (r[5] << 8)) * 990 / 240;
+                o.percent = PercentFromMillivolts(o.millivolts);
+                o.charging = r[6] != 0;
+            }
+            ctx.Add(o, instance);
+            any = true;
+            break;
+        }
+    }
+    if (any) ctx.Claim(kVendor, kMw400Receiver);
 }

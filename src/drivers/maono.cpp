@@ -159,8 +159,13 @@ void PollMaono(PollContext &ctx)
                                                c.outLen() == kReportLength &&
                                                c.featLen() == 0; });
 
+    bool any = false;
     for (const HidColl *collection : collections)
     {
+        // Every matching collection is one PD200W (the old key already embeds its collection path).
+        std::wstring instance = Hex4(kVid) + L":" + Hex4(kPid) + L":" + collection->path;
+        if (ctx.IsInstanceClaimed(instance))
+            continue;
         HidDev device;
         if (!device.Open(*collection))
             continue;
@@ -169,17 +174,23 @@ void PollMaono(PollContext &ctx)
         if (!ReadBattery(device, percent))
             continue;
 
-        DeviceStatus status;
-        status.key = L"maono:pd200w:" + collection->path;
-        status.name = L"MAONO PD200W";
-        status.kind = DeviceKind::Other;
-        status.via = L"2.4 GHz receiver";
-        status.percent = percent;
+        DeviceObservation observation;
+        observation.identity.source = DeviceSource::Builtin;
+        observation.identity.vid = kVid;
+        observation.identity.pid = kPid;
+        observation.identity.instance = instance;
+        observation.identity.legacyKey = L"maono:pd200w:" + collection->path;
+        observation.name = L"MAONO PD200W";
+        observation.kind = DeviceKind::Other;
+        observation.via = L"2.4 GHz receiver";
+        observation.percent = percent;
         // status.detail = L"experimental battery register 0x0042";
 
         // Charging and link-state registers are not established.
         // Do not infer either state from the battery percentage.
-        ctx.Add(status, kVid, kPid);
-        return;
+        ctx.Add(observation, instance);
+        any = true;
     }
+    if (any)
+        ctx.Claim(kVid, kPid);
 }

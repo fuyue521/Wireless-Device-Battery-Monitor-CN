@@ -79,10 +79,12 @@ int main() {
         ctx.colls = { Collection(0x3554, 0xF517) };
         replies = { Reply03(1), Reply04(80, 0, 4126) };
         PollKysona(ctx);
-        assert(ctx.out.size() == 1 && ctx.IsClaimed(0x3554, 0xF517));
-        const auto& s = ctx.out[0];
-        assert(s.name == L"EWEADN 8K" && s.via == L"2.4 GHz receiver");
-        assert(s.percent == 80 && !s.charging && s.millivolts == 4126 && s.graceSec == 1800);
+        assert(ctx.observations.size() == 1 && ctx.IsClaimed(0x3554, 0xF517));
+        const auto& o = ctx.observations[0];
+        assert(o.name == L"EWEADN 8K" && o.via == L"2.4 GHz receiver");
+        assert(o.percent == 80 && !o.charging && o.millivolts == 4126 && o.graceSec == 1800);
+        assert(o.identity.source == DeviceSource::Builtin && o.identity.vid == 0x3554 && o.identity.pid == 0xF517);
+        assert(o.identity.legacyKey == L"kysona:3554:F517" && o.identity.instance.empty());
     }
 
     // 2. EWEADN wired USB cable (3554:F515) reports USB cable.
@@ -91,10 +93,13 @@ int main() {
         ctx.colls = { Collection(0x3554, 0xF515) };
         replies = { Reply03(1), Reply04(92, 1, 4150) };
         PollKysona(ctx);
-        assert(ctx.out.size() == 1 && ctx.IsClaimed(0x3554, 0xF515));
-        const auto& s = ctx.out[0];
-        assert(s.name == L"EWEADN 8K" && s.via == L"USB cable");
-        assert(s.percent == 92 && s.charging && s.millivolts == 4150);
+        assert(ctx.observations.size() == 1 && ctx.IsClaimed(0x3554, 0xF515));
+        const auto& o = ctx.observations[0];
+        assert(o.name == L"EWEADN 8K" && o.via == L"USB cable");
+        assert(o.percent == 92 && o.charging && o.millivolts == 4150);
+        assert(o.identity.source == DeviceSource::Builtin && o.identity.vid == 0x3554 && o.identity.pid == 0xF515);
+        assert(o.identity.legacyKey == L"kysona:3554:F515" && o.identity.instance.empty());
+        assert(o.graceSec == 1800);
     }
 
     // 3. Offline mouse on 2.4 GHz dongle is claimed without adding an entry.
@@ -103,7 +108,7 @@ int main() {
         ctx.colls = { Collection(0x3554, 0xF517) };
         replies = { Reply03(0) };
         PollKysona(ctx);
-        assert(ctx.out.empty() && ctx.IsClaimed(0x3554, 0xF517));
+        assert(ctx.observations.empty() && ctx.IsClaimed(0x3554, 0xF517));
     }
 
     // 4. Bad checksum reply is ignored.
@@ -114,7 +119,24 @@ int main() {
         bad[16] ^= 0xFF;
         replies = { Reply03(1), bad, Reply04(77, 0, 4010) };
         PollKysona(ctx);
-        assert(ctx.out.size() == 1 && ctx.out[0].percent == 77 && ctx.out[0].millivolts == 4010);
+        assert(ctx.observations.size() == 1 && ctx.observations[0].percent == 77 && ctx.observations[0].millivolts == 4010);
+        assert(ctx.observations[0].identity.legacyKey == L"kysona:3554:F517" && ctx.observations[0].graceSec == 1800);
+    }
+
+    // 5. The same model on its USB cable and 2.4 GHz receiver has the same name; the protocol
+    //    exposes no per-device id, so the pair stays one row (single-instance special case) and
+    //    the charging link marks that row.
+    {
+        PollContext ctx;
+        ctx.colls = { Collection(0x3554, 0xF517), Collection(0x3554, 0xF515) };
+        replies = { Reply03(1), Reply04(80, 0, 4126), Reply03(1), Reply04(80, 1, 4126) };
+        PollKysona(ctx);
+        assert(ctx.observations.size() == 1);
+        assert(ctx.IsClaimed(0x3554, 0xF515) && ctx.IsClaimed(0x3554, 0xF517));
+        const auto& o = ctx.observations[0];
+        assert(o.name == L"EWEADN 8K" && o.via == L"USB cable" && o.charging);
+        assert(o.percent == 80 && o.identity.legacyKey == L"kysona:3554:F515");
+        assert(o.identity.source == DeviceSource::Builtin && o.identity.instance.empty());
     }
 
     puts("Kysona / EWEADN driver tests passed");

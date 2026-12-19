@@ -23,6 +23,9 @@
 // cable ids here are untested.
 #include "drivers.h"
 
+#include <algorithm>
+#include <cwctype>
+
 namespace {
 
 constexpr USHORT kMsiVid = 0x0DB0;
@@ -104,35 +107,75 @@ bool ListenGm41(const HidColl& c, int& percent, int& raw, BYTE& flags) {
     return false;
 }
 
+// Stable key of the physical mouse a collection belongs to: strips interface/collection numbers
+// from a standard HID path so several collections of one device group together while two
+// identical receivers stay apart. Paths of another shape are used verbatim.
+std::wstring PhysicalDeviceKey(const HidColl& c) {
+    std::wstring p = c.path;
+    for (auto& ch : p) ch = (wchar_t)towlower(ch);
+    size_t a = p.find(L'#');
+    size_t b = a == std::wstring::npos ? a : p.find(L'#', a + 1);
+    size_t e = b == std::wstring::npos ? b : p.find(L'#', b + 1);
+    if (e == std::wstring::npos) return p;
+    std::wstring hw = p.substr(a + 1, b - a - 1), inst = p.substr(b + 1, e - b - 1);
+    size_t cut = hw.find(L"&mi_");
+    size_t col = hw.find(L"&col");
+    if (col != std::wstring::npos && (cut == std::wstring::npos || col < cut)) cut = col;
+    if (cut != std::wstring::npos) hw.erase(cut);
+    size_t amp = inst.rfind(L'&');
+    if (amp != std::wstring::npos) inst.erase(amp);
+    return hw + L"#" + inst;
+}
+
 }  // namespace
 
 void PollMsi(PollContext& ctx) {
     if (ctx.IsClaimed(kMsiVid, 0x9E22)) return;
     for (const Model& m : kModels) {
         if (ctx.IsClaimed(kMsiVid, m.pid)) continue;
+        // One matching collection per mouse/receiver: group by physical device and report every
+        // instance, so a second receiver of the same model is not skipped.
+        struct Group { std::wstring key; std::vector<const HidColl*> colls; };
+        std::vector<Group> groups;
         for (const HidColl* c : ctx.Find(kMsiVid, m.pid, [&m](const HidColl& c) { return Matches(m, c); })) {
-            int pct = -1;
-            int raw = 0;
-            BYTE flags = 0;
-            bool chg = false;
-            bool ok = m.mode == Mode::Query ? QueryStatus(*c, pct, chg) : ListenGm41(*c, pct, raw, flags);
-            if (!ok) break;
-
-            DeviceStatus s;
-            s.key = L"msi:" + Hex4(m.pid);
-            s.name = m.name;  // the Clutch dongles report a serial number as their product string
-            s.kind = DeviceKind::Mouse;
-            s.via = m.cable ? L"USB cable" : L"2.4 GHz receiver";
-            if (m.mode == Mode::Passive) s.detail = L"approximate (raw 0x" + Hex2((BYTE)raw) + L", flags 0x" + Hex2(flags) + L")";
-            if (pct == 0 && !chg) {
-                s.asleep = true;
-            } else {
-                s.percent = pct;
-                s.charging = chg;
-            }
-            s.graceSec = 1800;
-            ctx.Add(s, kMsiVid, m.pid);
-            break;
+            std::wstring key = PhysicalDeviceKey(*c);
+            auto it = std::find_if(groups.begin(), groups.end(), [&](const Group& g) { return g.key == key; });
+            if (it == groups.end()) groups.push_back({ key, { c } });
+            else it->colls.push_back(c);
         }
+        bool any = false;
+        for (const Group& group : groups) {
+            std::wstring instance = Hex4(kMsiVid) + L":" + Hex4(m.pid) + L":" + group.key;
+            if (ctx.IsInstanceClaimed(instance)) continue;
+            for (const HidColl* c : group.colls) {
+                int pct = -1;
+                int raw = 0;
+                BYTE flags = 0;
+                bool chg = false;
+                bool ok = m.mode == Mode::Query ? QueryStatus(*c, pct, chg) : ListenGm41(*c, pct, raw, flags);
+                if (!ok) continue;
+                DeviceObservation o;
+                o.identity.source = DeviceSource::Builtin;
+                o.identity.vid = kMsiVid;
+                o.identity.pid = m.pid;
+                o.identity.instance = instance;
+                o.identity.legacyKey = L"msi:" + Hex4(m.pid);
+                o.name = m.name;  // the Clutch dongles report a serial number as their product string
+                o.kind = DeviceKind::Mouse;
+                o.via = m.cable ? L"USB cable" : L"2.4 GHz receiver";
+                if (m.mode == Mode::Passive) o.detail = L"approximate (raw 0x" + Hex2((BYTE)raw) + L", flags 0x" + Hex2(flags) + L")";
+                if (pct == 0 && !chg) {
+                    o.asleep = true;
+                } else {
+                    o.percent = pct;
+                    o.charging = chg;
+                }
+                o.graceSec = 1800;
+                ctx.Add(o, instance);
+                any = true;
+                break;
+            }
+        }
+        if (any) ctx.Claim(kMsiVid, m.pid);
     }
 }

@@ -53,16 +53,22 @@ void PollMchoseG3(PollContext& ctx) {
             bool chg = false;
             if (!QueryG3V2(*c, pct, chg)) continue;
 
-            DeviceStatus s;
-            s.key = L"mchose:g3v2";
-            s.name = HidProduct(*c);
-            if (s.name.empty()) s.name = L"MCHOSE G3 V2";
-            s.kind = DeviceKind::Mouse;
-            s.via = pid == kG3V2WiredPid ? L"USB cable" : L"2.4 GHz receiver";
-            s.percent = pct;
-            s.charging = chg;
-            s.graceSec = 1800;
-            ctx.Add(s, kMchoseVid, pid);
+            // The wired link wins over the 2.4 GHz dongle and both share one entry, so the
+            // observation stays single-instance and keeps the existing "mchose:g3v2" key.
+            DeviceObservation o;
+            o.identity.source = DeviceSource::Builtin;
+            o.identity.vid = kMchoseVid;
+            o.identity.pid = pid;
+            o.identity.legacyKey = L"mchose:g3v2";
+            o.name = HidProduct(*c);
+            if (o.name.empty()) o.name = L"MCHOSE G3 V2";
+            o.kind = DeviceKind::Mouse;
+            o.via = pid == kG3V2WiredPid ? L"USB cable" : L"2.4 GHz receiver";
+            o.percent = pct;
+            o.charging = chg;
+            o.graceSec = 1800;
+            ctx.Add(o);
+            ctx.Claim(kMchoseVid, pid);
             found = true;
             break;
         }

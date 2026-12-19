@@ -48,6 +48,12 @@ HidColl Collection() {
     return c;
 }
 
+HidColl Receiver(const std::wstring& instance) {
+    HidColl c = Collection();
+    c.path = L"\\\\?\\hid#vid_248a&pid_fa02&mi_00&col03#" + instance + L"&0&0000#{guid}";
+    return c;
+}
+
 // The receiver's other collections: mouse, consumer control, system control, keyboard.
 std::vector<HidColl> OtherCollections() {
     std::vector<HidColl> v;
@@ -83,15 +89,19 @@ void Level(const std::vector<BYTE>& reply, int percent, int millivolts, bool cha
     auto ctx = Context();
     replies = { reply };
     PollNiceboy(ctx);
-    CHECK(ctx.out.size() == 1);
+    CHECK(ctx.observations.size() == 1);
     CHECK(ctx.IsClaimed(0x248A, 0xFA02));
     CHECK(opens == 1 && writes == 1 && reads == 1);
-    if (ctx.out.size() == 1) {
-        const auto& s = ctx.out[0];
-        if (s.percent != percent || s.millivolts != millivolts)
-            std::printf("  got %d%% %d mV, expected %d%% %d mV\n", s.percent, s.millivolts, percent, millivolts);
-        CHECK(s.percent == percent && s.millivolts == millivolts);
-        CHECK(s.charging == charging && s.connected && !s.asleep);
+    if (ctx.observations.size() == 1) {
+        const auto& o = ctx.observations[0];
+        if (o.percent != percent || o.millivolts != millivolts)
+            std::printf("  got %d%% %d mV, expected %d%% %d mV\n", o.percent, o.millivolts, percent, millivolts);
+        CHECK(o.percent == percent && o.millivolts == millivolts);
+        CHECK(o.charging == charging && o.connected && !o.asleep);
+        CHECK(o.identity.source == DeviceSource::Builtin);
+        CHECK(o.identity.vid == 0x248A && o.identity.pid == 0xFA02);
+        CHECK(o.identity.legacyKey == L"niceboy:FA02" && !o.identity.instance.empty());
+        CHECK(o.graceSec == 1800 && ctx.IsInstanceClaimed(o.identity.instance));
     }
 }
 }  // namespace
@@ -99,7 +109,8 @@ void Level(const std::vector<BYTE>& reply, int percent, int millivolts, bool cha
 bool HidDev::Open(const HidColl& c) {
     ++opens;
     c_ = c;
-    CHECK(c.path == L"receiver-col04");  // never the mouse / keyboard collections
+    // Never the mouse / keyboard collections.
+    CHECK(c.pid == 0xFA02 && c.caps.UsagePage == 0x0001 && c.caps.Usage == 0x0000);
     return openOk;
 }
 void HidDev::Close() {}
@@ -130,19 +141,22 @@ int main() {
         auto ctx = Context();
         replies = { kCaptured };
         PollNiceboy(ctx);
-        CHECK(ctx.out.size() == 1 && flushes == 1);
+        CHECK(ctx.observations.size() == 1 && flushes == 1);
         CHECK((lastWrite == std::vector<BYTE>{ 0x05, 0x24, 0xFA, 0x48 }));  // the vendor app's read-only query
-        if (ctx.out.size() == 1) {
-            const auto& s = ctx.out[0];
-            CHECK(s.percent == 90 && s.millivolts == 4133 && !s.charging && s.connected && !s.asleep);
-            CHECK(s.key == L"niceboy:FA02");
-            CHECK(s.name == L"Niceboy MW400");
-            CHECK(s.kind == DeviceKind::Mouse);
-            CHECK(s.via == L"2.4 GHz receiver");
+        if (ctx.observations.size() == 1) {
+            const auto& o = ctx.observations[0];
+            CHECK(o.percent == 90 && o.millivolts == 4133 && !o.charging && o.connected && !o.asleep);
+            CHECK(o.identity.source == DeviceSource::Builtin);
+            CHECK(o.identity.vid == 0x248A && o.identity.pid == 0xFA02);
+            CHECK(o.identity.legacyKey == L"niceboy:FA02" && !o.identity.instance.empty());
+            CHECK(o.graceSec == 1800 && ctx.IsInstanceClaimed(o.identity.instance));
+            CHECK(o.name == L"Niceboy MW400");
+            CHECK(o.kind == DeviceKind::Mouse);
+            CHECK(o.via == L"2.4 GHz receiver");
         }
         auto before = opens;
         PollNiceboy(ctx);  // already claimed: no second query
-        CHECK(opens == before && ctx.out.size() == 1);
+        CHECK(opens == before && ctx.observations.size() == 1);
     }
     current = "other captured replies";
     Level(kCaptured2, 90, 4129, false);
@@ -178,11 +192,11 @@ int main() {
         auto ctx = Context();
         replies = { WithRaw(0, 0) };
         PollNiceboy(ctx);
-        CHECK(ctx.out.size() == 1 && ctx.IsClaimed(0x248A, 0xFA02));
-        if (ctx.out.size() == 1) {
-            const auto& s = ctx.out[0];
-            CHECK(s.asleep && s.connected && s.percent == -1 && s.millivolts == 0 && !s.charging);
-            CHECK(s.graceSec > 0);
+        CHECK(ctx.observations.size() == 1 && ctx.IsClaimed(0x248A, 0xFA02));
+        if (ctx.observations.size() == 1) {
+            const auto& o = ctx.observations[0];
+            CHECK(o.asleep && o.connected && o.percent == -1 && o.millivolts == 0 && !o.charging);
+            CHECK(o.graceSec == 1800 && o.identity.legacyKey == L"niceboy:FA02");
         }
     }
 
@@ -195,8 +209,8 @@ int main() {
         auto ctx = Context();
         replies = { otherType, otherEcho, otherReport, std::vector<BYTE>{ 0x05, 0x49, 0xFA, 0x48 }, kCaptured };
         PollNiceboy(ctx);
-        CHECK(ctx.out.size() == 1 && reads == 5);
-        if (ctx.out.size() == 1) CHECK(ctx.out[0].percent == 90);
+        CHECK(ctx.observations.size() == 1 && reads == 5);
+        if (ctx.observations.size() == 1) CHECK(ctx.observations[0].percent == 90);
     }
 
     current = "strict matching: no I/O to other devices or collections";
@@ -214,13 +228,13 @@ int main() {
         }
         replies = { kCaptured };
         PollNiceboy(ctx);
-        CHECK(ctx.out.empty() && ctx.claimed.empty() && opens == 0 && writes == 0);
+        CHECK(ctx.observations.empty() && ctx.claimed.empty() && ctx.claimedInstances.empty() && opens == 0 && writes == 0);
     }
     {
         auto ctx = Context();
         ctx.Claim(0x248A, 0xFA02);
         PollNiceboy(ctx);
-        CHECK(ctx.out.empty() && opens == 0);
+        CHECK(ctx.observations.empty() && opens == 0);
     }
 
     current = "transport failures";
@@ -228,12 +242,12 @@ int main() {
         auto ctx = Context();
         openOk = false;
         PollNiceboy(ctx);
-        CHECK(ctx.out.empty() && writes == 0 && !ctx.IsClaimed(0x248A, 0xFA02));
+        CHECK(ctx.observations.empty() && writes == 0 && !ctx.IsClaimed(0x248A, 0xFA02));
         ctx = Context();
         writeOk = false;
         replies = { kCaptured };
         PollNiceboy(ctx);
-        CHECK(ctx.out.empty() && writes == 1 && reads == 0);
+        CHECK(ctx.observations.empty() && writes == 1 && reads == 0);
     }
 
     current = "missing or endlessly unrelated reply has a bounded deadline";
@@ -248,7 +262,32 @@ int main() {
         auto start = GetTickCount64();
         PollNiceboy(ctx);
         CHECK(GetTickCount64() - start < 800);
-        CHECK(ctx.out.empty() && writes == 1);
+        CHECK(ctx.observations.empty() && writes == 1);
+    }
+
+    // Two identical receivers: each one is reported with its own stable instance hint, both keep
+    // the shared legacy model key, and both receiver instances are claimed.
+    {
+        PollContext ctx;
+        ctx.colls = OtherCollections();
+        ctx.colls.push_back(Receiver(L"7&11111111"));
+        ctx.colls.push_back(Receiver(L"7&22222222"));
+        opens = flushes = writes = reads = 0;
+        openOk = writeOk = true;
+        repeatReply = false;
+        replies = { WithRaw(1002), WithRaw(1024, 1) };
+        PollNiceboy(ctx);
+        CHECK(ctx.observations.size() == 2 && opens == 2 && writes == 2 && reads == 2);
+        CHECK(ctx.observations[0].percent == 90 && !ctx.observations[0].charging);
+        CHECK(ctx.observations[1].percent == 100 && ctx.observations[1].charging);
+        for (const auto& o : ctx.observations) {
+            CHECK(o.identity.source == DeviceSource::Builtin);
+            CHECK(o.identity.vid == 0x248A && o.identity.pid == 0xFA02);
+            CHECK(o.identity.legacyKey == L"niceboy:FA02" && !o.identity.instance.empty());
+            CHECK(o.graceSec == 1800 && ctx.IsInstanceClaimed(o.identity.instance));
+        }
+        CHECK(ctx.observations[0].identity.instance != ctx.observations[1].identity.instance);
+        CHECK(ctx.IsClaimed(0x248A, 0xFA02));
     }
 
     if (failures) { std::printf("Niceboy: %d failed checks\n", failures); return 1; }

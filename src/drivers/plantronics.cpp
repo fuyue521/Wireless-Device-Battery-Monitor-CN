@@ -10,6 +10,7 @@
 #include "drivers.h"
 
 #include <algorithm>
+#include <cwctype>
 
 namespace {
 
@@ -62,24 +63,64 @@ bool ReadBattery(const HidColl& c, int& percent, bool& charging) {
     return true;
 }
 
+// Stable key of the physical adapter a collection belongs to: strips interface/collection numbers
+// from a standard HID path so several collections of one adapter group together while two
+// identical adapters stay apart. Paths of another shape are used verbatim.
+std::wstring PhysicalDeviceKey(const HidColl& c) {
+    std::wstring p = c.path;
+    for (auto& ch : p) ch = (wchar_t)towlower(ch);
+    size_t a = p.find(L'#');
+    size_t b = a == std::wstring::npos ? a : p.find(L'#', a + 1);
+    size_t e = b == std::wstring::npos ? b : p.find(L'#', b + 1);
+    if (e == std::wstring::npos) return p;
+    std::wstring hw = p.substr(a + 1, b - a - 1), inst = p.substr(b + 1, e - b - 1);
+    size_t cut = hw.find(L"&mi_");
+    size_t col = hw.find(L"&col");
+    if (col != std::wstring::npos && (cut == std::wstring::npos || col < cut)) cut = col;
+    if (cut != std::wstring::npos) hw.erase(cut);
+    size_t amp = inst.rfind(L'&');
+    if (amp != std::wstring::npos) inst.erase(amp);
+    return hw + L"#" + inst;
+}
+
 }  // namespace
 
 void PollPlantronics(PollContext& ctx) {
     for (USHORT pid : { (USHORT)0x02EE, (USHORT)0x02F7 }) {
         if (ctx.IsClaimed(kVid, pid)) continue;
+        struct Group { std::wstring key; std::vector<const HidColl*> colls; };
+        std::vector<Group> groups;
         for (const HidColl* c : ctx.Find(kVid, pid, [](const HidColl& c) { return c.page() == 0xFFA2 && c.usage() == 0x0003; })) {
-            int percent = -1;
-            bool charging = false;
-            if (!ReadBattery(*c, percent, charging)) continue;
-            DeviceStatus s;
-            s.key = L"plantronics:" + Hex4(pid);
-            s.name = L"Poly / Plantronics headset";
-            s.kind = DeviceKind::Headset;
-            s.via = L"BT600 adapter";
-            s.percent = Clamp100(percent);
-            s.charging = charging;
-            ctx.Add(s, kVid, pid);
-            break;
+            std::wstring key = PhysicalDeviceKey(*c);
+            auto it = std::find_if(groups.begin(), groups.end(), [&](const Group& g) { return g.key == key; });
+            if (it == groups.end()) groups.push_back({ key, { c } });
+            else it->colls.push_back(c);
         }
+        bool any = false;
+        // One FFA2:0003 collection per BT600 adapter: every adapter is its own instance.
+        for (const Group& group : groups) {
+            std::wstring instance = Hex4(kVid) + L":" + Hex4(pid) + L":" + group.key;
+            if (ctx.IsInstanceClaimed(instance)) continue;
+            for (const HidColl* c : group.colls) {
+                int percent = -1;
+                bool charging = false;
+                if (!ReadBattery(*c, percent, charging)) continue;
+                DeviceObservation o;
+                o.identity.source = DeviceSource::Builtin;
+                o.identity.vid = kVid;
+                o.identity.pid = pid;
+                o.identity.instance = instance;
+                o.identity.legacyKey = L"plantronics:" + Hex4(pid);
+                o.name = L"Poly / Plantronics headset";
+                o.kind = DeviceKind::Headset;
+                o.via = L"BT600 adapter";
+                o.percent = Clamp100(percent);
+                o.charging = charging;
+                ctx.Add(o, instance);
+                any = true;
+                break;
+            }
+        }
+        if (any) ctx.Claim(kVid, pid);
     }
 }

@@ -201,12 +201,27 @@ int main() {
     };
     PollArbiter(ctx);
     PollLamzu(ctx);
-    // Arbiter now emits a structured observation; Lamzu still writes its legacy rows on this branch.
-    assert(ctx.observations.size() == 1 && ctx.out.size() == 3);
+    assert(ctx.out.empty());
+    assert(ctx.observations.size() == 4);
     assert(ctx.observations[0].name == L"Arbiter Studio Akitsu Medium" && ctx.observations[0].percent == 84);
-    assert(ctx.out[0].name == L"LAMZU Maya X V2" && ctx.out[0].percent == 71);
-    assert(ctx.out[1].name == L"LAMZU Maya X" && ctx.out[1].percent == 50 && ctx.out[1].charging);
-    assert(ctx.out[2].name == L"LAMZU Thorn" && ctx.out[2].percent == 90);
+    assert(ctx.observations[1].name == L"LAMZU Maya X V2" && ctx.observations[1].percent == 71);
+    assert(ctx.observations[2].name == L"LAMZU Maya X" && ctx.observations[2].percent == 50 &&
+           ctx.observations[2].charging);
+    assert(ctx.observations[3].name == L"LAMZU Thorn" && ctx.observations[3].percent == 90);
+    for (const auto& o : ctx.observations) {
+        assert(o.identity.source == DeviceSource::Builtin);
+        assert(ctx.IsClaimed(o.identity.vid, o.identity.pid));
+    }
+    for (size_t i = 1; i < ctx.observations.size(); i++) {
+        const auto& o = ctx.observations[i];
+        assert(!o.identity.instance.empty());
+        assert(o.identity.legacyKey == L"lamzu:" + Hex4(o.identity.vid) + L":" + Hex4(o.identity.pid));
+        assert(ctx.IsInstanceClaimed(o.identity.instance));
+    }
+    assert(ctx.observations[1].identity.vid == 0x373E && ctx.observations[1].identity.pid == 0x0016);
+    assert(ctx.observations[2].identity.vid == 0x373E && ctx.observations[2].identity.pid == 0x001E);
+    assert(ctx.observations[3].identity.vid == 0x37B0 && ctx.observations[3].identity.pid == 0x0019);
+    assert(ctx.observations[1].identity.instance != ctx.observations[2].identity.instance);
 
     // 7. Strict exact matching: PollArbiter never opens unrelated collections or non-Akitsu PIDs.
     Reset();
@@ -218,7 +233,7 @@ int main() {
         MakeColl(0x373E, 0x0067, 0xFFFF, 0, 64),   // wrong feature report length
     };
     PollArbiter(ctx);
-    assert(opens == 0 && ctx.observations.empty() && ctx.claimed.empty());
+    assert(opens == 0 && ctx.observations.empty() && ctx.out.empty() && ctx.claimed.empty());
 
     puts("Arbiter Studio Akitsu + LAMZU coexistence tests passed");
 }
