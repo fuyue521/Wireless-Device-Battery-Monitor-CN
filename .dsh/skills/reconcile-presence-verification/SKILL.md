@@ -98,8 +98,9 @@ scope.
 
 ## Coverage record and sync commit
 
-Last confirmed to describe the covered code at commit **`a3fa14e`** (`feat/524-persistent-identity`
-branch; the presence code is also unchanged by the driver batch merges in `integration/517-524`).
+Last confirmed to describe the covered code at commit **`739779d`**
+(`feat/525-contract-cleanup`; the presence/identity code is unchanged from `a3fa14e`, and this
+commit also removed the legacy observation adapter that the harness no longer needs).
 
 Covered code:
 
@@ -113,7 +114,7 @@ Covered code:
 Before acting on a change, check whether the covered code moved after the sync commit:
 
 ```bash
-git diff --stat a3fa14e..HEAD -- src/reconcile.cpp src/reconcile.h src/identity.cpp src/identity.h src/devices.h
+git diff --stat 739779d..HEAD -- src/reconcile.cpp src/reconcile.h src/identity.cpp src/identity.h src/devices.h
 ```
 
 If that output is non-empty, read the diff. If it changes the covered presence/identity
