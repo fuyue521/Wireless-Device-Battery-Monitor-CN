@@ -24,5 +24,11 @@ struct DeviceStatus {
 // Queries every supported device. Blocking (can take a second or two); call from a worker thread.
 std::vector<DeviceStatus> PollAllDevices();
 
+// Same poll as PollAllDevices, but returns structured observations for the reconciliation
+// module: new-API driver observations plus legacy DeviceStatus output through the transition
+// adapter. `--list` uses this path; the tray keeps PollAllDevices until the UI migration.
+struct DeviceObservation;
+std::vector<DeviceObservation> PollAllObservations();
+
 // Prints every HID collection (for adding support for new devices).
 std::wstring DumpHidCollections();

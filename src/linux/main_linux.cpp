@@ -6,6 +6,7 @@
 #include "../platform_compat.h"
 #include "../devices.h"
 #include "../hid.h"
+#include "../reconcile.h"
 
 #include <gtk/gtk.h>
 
@@ -620,9 +621,10 @@ int ListToConsole(bool dump) {
         fwrite(WideToUtf8(s).c_str(), 1, WideToUtf8(s).size(), stdout);
         return 0;
     }
-    auto list = PollAllDevices();
-    if (list.empty()) printf("No devices with battery info found.\n");
-    for (const auto& s : list) {
+    auto result = ReconcileOnce(PollAllObservations(), 0);
+    if (result.snapshots.empty()) printf("No devices with battery info found.\n");
+    for (const auto& snapshot : result.snapshots) {
+        const DeviceStatus& s = snapshot.status;
         std::wstring line = s.name + L"  [" + s.via + L"]  " + StatusText(s);
         if (s.millivolts) line += L", " + std::to_wstring(s.millivolts) + L" mV";
         line += L"   (" + s.key + L")\n";

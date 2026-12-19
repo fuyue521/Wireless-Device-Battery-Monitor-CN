@@ -9,11 +9,11 @@
 
 #include "../drivers/drivers.h"
 #include "../hid.h"
+#include "../legacy_observations.h"
 
-std::vector<DeviceStatus> PollAllDevices() {
-    PollContext ctx;
-    ctx.colls = EnumHid();
+namespace {
 
+void PollLinuxDrivers(PollContext& ctx) {
     // Phase 1: famous vendors, HID only.
     PollGlorious(ctx);       // also G-Wolves / Hitscan (defines the shared G-Wolves model table)
     PollKysona(ctx);         // also Pulsar, ATK/VXE and other popular Chinese mice
@@ -25,7 +25,25 @@ std::vector<DeviceStatus> PollAllDevices() {
     PollPlayStation(ctx);    // DualShock 4 / DualSense over USB or Bluetooth HID
     PollCoolerMaster(ctx);
     PollFinalmouse(ctx);     // UltralightX / Starlight X dongles
+}
+
+}  // namespace
+
+std::vector<DeviceStatus> PollAllDevices() {
+    PollContext ctx;
+    ctx.colls = EnumHid();
+    PollLinuxDrivers(ctx);
     return ctx.out;
+}
+
+std::vector<DeviceObservation> PollAllObservations() {
+    PollContext ctx;
+    ctx.colls = EnumHid();
+    PollLinuxDrivers(ctx);
+
+    std::vector<DeviceObservation> out = ObservationsFromLegacy(ctx.out);
+    out.insert(out.end(), ctx.observations.begin(), ctx.observations.end());
+    return out;
 }
 
 std::wstring DumpHidCollections() {

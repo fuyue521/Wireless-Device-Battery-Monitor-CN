@@ -89,6 +89,10 @@ test:
 	./build/pmo_wave75_driver_test.exe
 	$(CXX) -std=c++17 -O2 -Wall tests/widget_leftend_test.cpp src/widget_leftend.cpp -o build/widget_leftend_test.exe
 	./build/widget_leftend_test.exe
+	$(CXX) $(CXXFLAGS) tests/reconcile_test.cpp src/identity.cpp src/reconcile.cpp src/legacy_observations.cpp -o build/reconcile_test.exe
+	./build/reconcile_test.exe
+	$(CXX) $(CXXFLAGS) tests/poll_context_test.cpp -o build/poll_context_test.exe
+	./build/poll_context_test.exe
 	@# tests/ is the source of truth: the runs above start from an empty build/*_test.exe, so any test
 	@# file without a line in this recipe is caught here instead of silently never running. linux_hid
 	@# is skipped because it needs the Linux shim in src/linux, which this toolchain does not build.

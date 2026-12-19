@@ -8,6 +8,7 @@
 
 #include "../devices.h"
 #include "../hid.h"
+#include "../reconcile.h"
 
 struct PollContext
 {
@@ -15,6 +16,9 @@ struct PollContext
     std::set<std::pair<USHORT, USHORT>> claimed;
     std::set<std::wstring> btContainers; // container ids PollBluetooth already reported
     std::vector<DeviceStatus> out;
+    // Additive instance-level API. Legacy drivers keep using `out`, `Add` and `Claim` above.
+    std::vector<DeviceObservation> observations;
+    std::set<std::wstring> claimedInstances;
 
     bool IsClaimed(USHORT vid, USHORT pid) const { return claimed.count({vid, pid}) != 0; }
     void Claim(USHORT vid, USHORT pid) { claimed.insert({vid, pid}); }
@@ -23,6 +27,22 @@ struct PollContext
         out.push_back(s);
         if (!out.back().vid) out.back().vid = vid;
         Claim(vid, pid);
+    }
+    bool IsInstanceClaimed(const std::wstring &instance) const
+    {
+        return claimedInstances.count(instance) != 0;
+    }
+    void ClaimInstance(const std::wstring &instance)
+    {
+        if (!instance.empty()) claimedInstances.insert(instance);
+    }
+    bool IsInstanceClaimed(const HidColl &c) const { return IsInstanceClaimed(c.path); }
+    void ClaimInstance(const HidColl &c) { ClaimInstance(c.path); }
+    void Add(const DeviceObservation &o) { observations.push_back(o); }
+    void Add(const DeviceObservation &o, const std::wstring &instance)
+    {
+        observations.push_back(o);
+        ClaimInstance(instance);
     }
     // Distinct (vid, pid) pairs for a vendor that are not claimed yet.
     std::vector<std::pair<USHORT, USHORT>> Products(USHORT vid) const
