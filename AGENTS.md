@@ -27,3 +27,4 @@ Single-context layout: GLOSSARY.md and docs/adr/ at the repo root. See `docs/age
 | README installer filename and test count match the tree. | `scripts/check-version.sh` and `scripts/check-static.sh` |
 | External PR safety checks run from the default branch without executing PR code. | `pr-safety.yml` (`workflow_run` after `ci`) |
 | Local agent-only files (`.dsh/`, `.AGENT`, `.claude/`, `CLAUDE.md`) stay untracked and unpublished. | `scripts/check-static.sh` rejects them if tracked |
+| Docs and contributor examples use the current observation API and never reference removed `PollAllDevices()`, `legacy_observations`, or `ctx.Add(DeviceStatus, ...)`. | `scripts/check-static.sh` |

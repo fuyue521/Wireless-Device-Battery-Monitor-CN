@@ -40,19 +40,25 @@ what each `--dump` column means.
    #include "drivers.h"
 
    void PollAcme(PollContext& ctx) {
-       for (auto [vid, pid] : ctx.Products(0x1234)) {           // unclaimed products of this vendor
+       for (auto [vid, pid] : ctx.Products(0x1234)) {           // unprobed products of this vendor
            for (const HidColl* c : ctx.Find(vid, pid, [](const HidColl& c) { return c.page() == 0xFF00; })) {
                HidDev d;
                if (!d.Open(*c)) continue;
                std::vector<BYTE> r;
                if (!d.Write({ 0x01, 0x02 }) || d.Read(r, 500) < 3) continue;   // hidapi-style buffers
-               DeviceStatus s;
-               s.key = L"acme:" + Hex4(pid);
-               s.name = HidProduct(*c);
-               s.kind = DeviceKind::Mouse;
-               s.via = L"2.4 GHz receiver";
-               s.percent = Clamp100(r[2]);
-               ctx.Add(s, vid, pid);
+               DeviceObservation o;
+               o.identity.source = DeviceSource::Builtin;
+               o.identity.vid = vid;
+               o.identity.pid = pid;
+               o.identity.instance = c->path;   // stable per-instance hint when the protocol distinguishes instances
+               o.identity.legacyKey = L"acme:" + Hex4(pid);   // optional old settings alias, not the identity key
+               o.name = HidProduct(*c);
+               o.kind = DeviceKind::Mouse;
+               o.via = L"2.4 GHz receiver";
+               o.percent = Clamp100(r[2]);
+               o.graceSec = 1800;               // keep the last reading this long while the device sleeps
+               ctx.Add(o, c->path);             // output + instance-level probe claim
+               ctx.Claim(vid, pid);             // probe-avoidance for later drivers, not identity/dedupe
                break;
            }
        }

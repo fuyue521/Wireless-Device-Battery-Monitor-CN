@@ -57,6 +57,15 @@ if [ -n "$tracked_local" ]; then
   exit 1
 fi
 
+# Living docs/contributor examples must not show removed observation APIs.
+stale_docs=$(grep -rnE 'PollAllDevices\(|legacy_observations|ctx\.Add\(s,|DeviceStatus s;' \
+  README.md CONTRIBUTING.md installer/README.txt docs/*.md docs/agents/*.md 2>/dev/null || true)
+if [ -n "$stale_docs" ]; then
+  echo "error: docs/contributor examples reference removed observation APIs:" >&2
+  printf '%s\n' "$stale_docs" >&2
+  exit 1
+fi
+
 # Every makensis invocation pins UTF-8 explicitly; the .nsi must not depend on a BOM.
 makensis_calls=$(
   {
