@@ -22,12 +22,8 @@ struct DeviceStatus {
     unsigned short pid = 0;    // USB / Bluetooth HID product id when known (relation hint)
 };
 
-// Queries every supported device. Blocking (can take a second or two); call from a worker thread.
-std::vector<DeviceStatus> PollAllDevices();
-
-// Same poll as PollAllDevices, but returns structured observations for the reconciliation
-// module: new-API driver observations plus legacy DeviceStatus output through the transition
-// adapter. `--list` uses this path; the tray keeps PollAllDevices until the UI migration.
+// Queries every supported device and returns structured observations for the reconciliation
+// module. Blocking (can take a second or two); call from a worker thread.
 struct DeviceObservation;
 std::vector<DeviceObservation> PollAllObservations();
 

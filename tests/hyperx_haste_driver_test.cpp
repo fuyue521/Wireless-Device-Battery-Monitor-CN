@@ -109,7 +109,7 @@ int main() {
     // Link up and a battery reply: level, name, kind and claim. Unrelated reports before the replies are skipped.
     auto ctx = Poll(core, Dongle(Link(1), Battery(70)));
     assert((writes == std::vector<std::vector<BYTE>>{ kAskLink, kAskBattery }));
-    assert(ctx.out.empty() && ctx.observations.size() == 1);
+    assert(ctx.observations.size() == 1);
     const auto& first = ctx.observations[0];
     ExpectIdentity(first, 0x0AB5, L"hyperx:0AB5", L"hyperx");
     assert(first.name == L"HyperX Pulsefire Haste 2 Core Wireless");

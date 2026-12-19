@@ -28,7 +28,7 @@ DRIVERS := \
     src/drivers/finalmouse.cpp
 
 SRC := src/linux/hid_linux.cpp src/linux/devices_linux.cpp src/linux/main_linux.cpp \
-    src/identity.cpp src/reconcile.cpp src/legacy_observations.cpp $(DRIVERS)
+    src/identity.cpp src/reconcile.cpp $(DRIVERS)
 OBJ := $(patsubst src/%.cpp,build/linux/%.o,$(SRC))
 TARGET := wireless-battery
 

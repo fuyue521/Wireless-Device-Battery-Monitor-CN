@@ -1,0 +1,42 @@
+# Device identity: protocols without instance distinction
+
+The structured identity contract lets a driver return one observation per physical instance when
+its protocol exposes a stable instance hint (HID collection/device path, container id, receiver
+pair key, etc.). The following drivers intentionally keep a single-instance model/connection
+identity because the protocol cannot safely tell two devices from two links of one device.
+They are recorded here as the exceptions required by the identity migration.
+
+| Batch | Driver / protocol | Why two instances stay one identity |
+| --- | --- | --- |
+| A–C | `arbiter.cpp` | Reply has no per-unit id; cable and receiver of one model are one logical mouse and cable wins. |
+| A–C | `barracuda_pro.cpp` | One `1532:053A` model; several FF00 collections can alias the same headset. |
+| A–C | `cherry.cpp` | Dongle and cable are two links of the same keyboard (`cherry:mx30s`); reply has no unit id. |
+| A–C | `coolermaster.cpp` | Cable and dongle report the same model and have no per-unit id. |
+| A–C | `audeze.cpp` | Dongle and cable PIDs all describe the same Maxwell headset (`audeze:maxwell`). |
+| A–C | `astro.cpp` Gen 3/4/A20 | Older PIDs have no unit id; A50 X / Gen 5 collections are per-instance. |
+| A–C | `atk_keyboard.cpp` ATK V75X | Cable and dongle share one logical keyboard; only PD87M receivers are per-instance. |
+| D–H | `eightbitdo.cpp` | Ultimate 2 dongle/cable PIDs share `8bitdo:ultimate2` and a sleep cache; other models keep per-PID keys. |
+| D–H | `fractal.cpp` | Dongle and cable are deliberately one Scape entry (`fractal:scape`). |
+| D–H | `flydigi_vader4.cpp` | Service pipe reports only the first gamepad and has no instance id. |
+| I–P | `machenike.cpp` | Cable and receiver share `machenike:l7`; cable wins and no per-device serial exists. |
+| I–P | `mchose_g3.cpp` | Wired/wireless links share `mchose:g3v2`; no serial. |
+| I–P | `moondrop.cpp` | Dongle and cable share `moondrop:0133`; no serial. |
+| I–P | `nzxt.cpp` | Cable `2129` and receiver `2101` merge into one `nzxt:2101` row. |
+| I–P | `pmo_wave75.cpp` | Cable and receiver share `pmo:3002`; cable wins. |
+| I–P | `kysona.cpp` | Protocol exposes only model/display name, so cable+dongle links are deduplicated by name. |
+| I–P | `phonelink.cpp` | One Windows Phone Link companion card; no HID ids or paths. |
+| I–P | `misc_mice.cpp` W1 / Incott / Delux | Shared `093A:522C/622C` attribution and Delux cable/receiver `delux:m800` share model identity. |
+| Q–Z | `rapoo.cpp` | Passive frame carries only model mouse PID; identical mice are indistinguishable. |
+| Q–Z | `razer.cpp` | Multiple feature collections can belong to one device; no per-device serial queried. |
+| Q–Z | `razer_headset.cpp` | PID-level keys; models may expose alternative collections and cached PID rows. |
+| Q–Z | `rog.cpp` | Multiple vendor collections per device; identical Omni receivers cannot be separated. |
+| Q–Z | `semico.cpp` | Dongle and cable are one keyboard (`semico:1A2C`); reply has no per-device id. |
+| Q–Z | `steelseries.cpp` | Alternative collections and Rival 650 cable/receiver merge; no per-device id. |
+| Q–Z | `steelseries_elite.cpp` | One base station; interface collections are parts of the same device. |
+| Q–Z | `sony_inzone.cpp` | Multiple matching FF04 collections per model; no per-device id. |
+| Q–Z | `vgn_v98pro.cpp` | Cable and 2.4 GHz dongle links merge; no per-device id. |
+| Q–Z | `wlmouse.cpp` | A receiver can expose several usage variants; driver takes the first answer; no per-device id. |
+| Q–Z | `zowie.cpp` | DW/U2 split command and reply over two collections; no per-device id. |
+| fallback | `headsetcontrol.cpp` | JSON result identifies a model by VID/PID only, not a physical unit. |
+| fallback | `generic.cpp` HID | Standard HID battery usage exposes no model-level instance id; the old model key is kept. |
+| fallback | `xinput.cpp` | XInput slots are distinct; a model with the same PID in another backend can only be distinguished by slot. |

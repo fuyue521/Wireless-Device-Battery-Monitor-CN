@@ -7,7 +7,6 @@
 #include <cwchar>
 
 #include "drivers/drivers.h"
-#include "legacy_observations.h"
 #include "report.h"
 #include "hid.h"
 
@@ -134,20 +133,7 @@ void PollEveryDriver(PollContext& ctx) {
 static std::vector<DeviceObservation> CollectObservations() {
     PollContext ctx = StartPoll();
     PollEveryDriver(ctx);
-    // Existing drivers still write DeviceStatus; the transition adapter wraps that output with
-    // the legacy key as an opaque hint. New-API observations are appended for drivers migrated
-    // in the follow-up batches.
-    std::vector<DeviceObservation> out = ObservationsFromLegacy(ctx.out);
-    out.insert(out.end(), ctx.observations.begin(), ctx.observations.end());
-    return out;
-}
-
-std::vector<DeviceStatus> PollAllDevices() {
-    auto result = ReconcileOnce(CollectObservations(), 0);
-    std::vector<DeviceStatus> out;
-    out.reserve(result.snapshots.size());
-    for (const auto& snapshot : result.snapshots) out.push_back(snapshot.status);
-    return out;
+    return ctx.observations;
 }
 
 std::vector<DeviceObservation> PollAllObservations() { return CollectObservations(); }

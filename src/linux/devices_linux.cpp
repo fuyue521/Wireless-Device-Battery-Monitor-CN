@@ -9,7 +9,6 @@
 
 #include "../drivers/drivers.h"
 #include "../hid.h"
-#include "../legacy_observations.h"
 
 namespace {
 
@@ -33,17 +32,7 @@ static std::vector<DeviceObservation> CollectObservations() {
     PollContext ctx;
     ctx.colls = EnumHid();
     PollLinuxDrivers(ctx);
-    std::vector<DeviceObservation> out = ObservationsFromLegacy(ctx.out);
-    out.insert(out.end(), ctx.observations.begin(), ctx.observations.end());
-    return out;
-}
-
-std::vector<DeviceStatus> PollAllDevices() {
-    auto result = ReconcileOnce(CollectObservations(), 0);
-    std::vector<DeviceStatus> out;
-    out.reserve(result.snapshots.size());
-    for (const auto& snapshot : result.snapshots) out.push_back(snapshot.status);
-    return out;
+    return ctx.observations;
 }
 
 std::vector<DeviceObservation> PollAllObservations() { return CollectObservations(); }

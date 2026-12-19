@@ -85,7 +85,7 @@ int main() {
     // Normal reply: 73%, on battery.
     auto ctx = Poll({ { Reply(73) } });
     assert(writes.size() == 1 && writes[0] == expected);
-    assert(ctx.observations.size() == 1 && ctx.out.empty());
+    assert(ctx.observations.size() == 1);
     {
         const auto& o = ctx.observations[0];
         assert(o.percent == 73 && !o.charging && !o.asleep);

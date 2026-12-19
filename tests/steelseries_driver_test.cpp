@@ -33,7 +33,6 @@ PollContext Context(USHORT pid = 0x225D) {
 }  // namespace
 
 void ExpectStructured(const PollContext& ctx, USHORT pid, const wchar_t* legacyKey) {
-    assert(ctx.out.empty());  // migrated driver must not write legacy status rows
     assert(ctx.observations.size() == 1);
     const auto& o = ctx.observations[0];
     assert(o.identity.source == DeviceSource::Builtin);
@@ -126,17 +125,17 @@ int main() {
         ctx = Context();
         reply.resize(length);
         PollSteelSeries(ctx);
-        assert(ctx.observations.empty() && ctx.out.empty() && ctx.claimed.empty() && reads == 1);
+        assert(ctx.observations.empty() && ctx.claimed.empty() && reads == 1);
     }
 
     ctx = Context();
     writeOk = false;
     PollSteelSeries(ctx);
-    assert(ctx.observations.empty() && ctx.out.empty() && ctx.claimed.empty() && writes == 1 && reads == 0);
+    assert(ctx.observations.empty() && ctx.claimed.empty() && writes == 1 && reads == 0);
     ctx = Context();
     openOk = false;
     PollSteelSeries(ctx);
-    assert(ctx.observations.empty() && ctx.out.empty() && ctx.claimed.empty() && opens == 1 && writes == 0);
+    assert(ctx.observations.empty() && ctx.claimed.empty() && opens == 1 && writes == 0);
 
     for (int invalid = 0; invalid < 4; ++invalid) {
         ctx = Context();
@@ -145,7 +144,7 @@ int main() {
         if (invalid == 2) ctx.colls[0].iface = 3;
         if (invalid == 3) ctx.colls[0].caps.OutputReportByteLength = 0;
         PollSteelSeries(ctx);
-        assert(ctx.observations.empty() && ctx.out.empty() && ctx.claimed.empty() && opens == 0 && writes == 0);
+        assert(ctx.observations.empty() && ctx.claimed.empty() && opens == 0 && writes == 0);
     }
     puts("SteelSeries driver tests passed (Nova Pro PIDs, collections, battery, charging, offline, failures, filtering)");
 }

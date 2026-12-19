@@ -38,7 +38,6 @@ std::vector<BYTE> Reply(BYTE percent, BYTE state) {
 }
 
 void ExpectStructured(const PollContext& ctx, USHORT pid, const wchar_t* legacyKey) {
-    assert(ctx.out.empty());  // migrated driver must not write legacy status rows
     assert(ctx.observations.size() == 1);
     const auto& o = ctx.observations[0];
     assert(o.identity.source == DeviceSource::Builtin);
@@ -130,13 +129,13 @@ int main() {
     ctx.colls = { Collection(0x1A2C, 0x8FFF, L"dongle") };
     replies = { { L"dongle", { Reply(101, 2) } } };
     PollSemico(ctx);
-    assert(ctx.observations.empty() && ctx.out.empty() && ctx.claimed.empty());
+    assert(ctx.observations.empty() && ctx.claimed.empty());
 
     ctx = {};
     ctx.colls = { Collection(0x1A2C, 0x8FFF, L"dongle") };
     replies = { { L"dongle", { Reply(50, 4) } } };
     PollSemico(ctx);
-    assert(ctx.observations.empty() && ctx.out.empty() && ctx.claimed.empty());
+    assert(ctx.observations.empty() && ctx.claimed.empty());
 
     // 6. Strict filtering: wrong vendor, unknown PID, wrong interface, wrong page/usage/size never opened.
     opens = 0;
@@ -149,7 +148,7 @@ int main() {
         Collection(0x1A2C, 0x8FFF, L"wrong-len", 0, 0xFF02, 0x0002, 33),
     };
     PollSemico(ctx);
-    assert(opens == 0 && ctx.observations.empty() && ctx.out.empty());
+    assert(opens == 0 && ctx.observations.empty());
 
     std::puts("Semico driver tests passed (dongle, cable, offline, bounds, filtering).");
 }

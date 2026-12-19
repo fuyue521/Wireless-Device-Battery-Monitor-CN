@@ -95,7 +95,7 @@ int main() {
     ctx.colls = { MakeColl(0x373E, 0x0067) };
     PollArbiter(ctx);
     PollLamzu(ctx);
-    assert(ctx.observations.size() == 1 && ctx.out.empty());
+    assert(ctx.observations.size() == 1);
     const auto& akitsu = ctx.observations[0];
     assert(akitsu.identity.source == DeviceSource::Builtin);
     assert(akitsu.identity.vid == 0x373E && akitsu.identity.pid == 0x0067);
@@ -124,7 +124,7 @@ int main() {
         c.colls = { MakeColl(0x373E, tc.pid) };
         PollArbiter(c);
         PollLamzu(c);
-        assert(c.observations.size() == 1 && c.out.empty());
+        assert(c.observations.size() == 1);
         const auto& o = c.observations[0];
         assert(o.identity.source == DeviceSource::Builtin);
         assert(o.identity.vid == 0x373E && o.identity.pid == tc.pid);
@@ -142,7 +142,7 @@ int main() {
     ctx.colls = { MakeColl(0x373E, 0x0067), MakeColl(0x373E, 0x0066) };
     PollArbiter(ctx);
     PollLamzu(ctx);
-    assert(ctx.observations.size() == 1 && ctx.out.empty());
+    assert(ctx.observations.size() == 1);
     assert(ctx.observations[0].identity.legacyKey == L"arbiter:373E:0067");
     assert(ctx.observations[0].identity.instance.empty());
     assert(ctx.observations[0].via == L"USB cable");
@@ -180,7 +180,7 @@ int main() {
     PollArbiter(ctx);
     ULONGLONG elapsed = GetTickCount64() - t0;
     PollLamzu(ctx);
-    assert(ctx.observations.empty() && ctx.out.empty() && ctx.IsClaimed(0x373E, 0x0067));
+    assert(ctx.observations.empty() && ctx.IsClaimed(0x373E, 0x0067));
     assert(sends == 2 && reads == 6 && elapsed < 1000);
 
     // 6. LAMZU coexistence: LAMZU Maya X on 373E:001E, Maya X V2 on 373E:0016, and 37B0 mice
@@ -201,7 +201,6 @@ int main() {
     };
     PollArbiter(ctx);
     PollLamzu(ctx);
-    assert(ctx.out.empty());
     assert(ctx.observations.size() == 4);
     assert(ctx.observations[0].name == L"Arbiter Studio Akitsu Medium" && ctx.observations[0].percent == 84);
     assert(ctx.observations[1].name == L"LAMZU Maya X V2" && ctx.observations[1].percent == 71);
@@ -233,7 +232,7 @@ int main() {
         MakeColl(0x373E, 0x0067, 0xFFFF, 0, 64),   // wrong feature report length
     };
     PollArbiter(ctx);
-    assert(opens == 0 && ctx.observations.empty() && ctx.out.empty() && ctx.claimed.empty());
+    assert(opens == 0 && ctx.observations.empty() && ctx.claimed.empty());
 
     puts("Arbiter Studio Akitsu + LAMZU coexistence tests passed");
 }

@@ -67,7 +67,7 @@ int HidDev::Read(std::vector<BYTE>& out, int timeout) {
 }
 int main() {
     auto ctx = Poll({Reply(99)});
-    assert(ctx.observations.size() == 1 && ctx.out.empty());
+    assert(ctx.observations.size() == 1);
     const auto& first = ctx.observations[0];
     assert(first.identity.source == DeviceSource::Builtin);
     assert(first.identity.vid == 0x046D && first.identity.pid == 0x0B0B);
@@ -134,7 +134,7 @@ int main() {
     {
         HidColl legacy = LegacyCollection();
         ctx = PollMany({legacy}, { { L"astro-legacy", { LegacyReply(0x03), LegacyReply(0x80 | 63) } } });
-        assert(ctx.observations.size() == 1 && ctx.out.empty());
+        assert(ctx.observations.size() == 1);
         const auto& o = ctx.observations[0];
         assert(o.identity.source == DeviceSource::Builtin && o.identity.vid == 0x9886 && o.identity.pid == 0x002C);
         assert(o.identity.legacyKey == L"astro:002C");
