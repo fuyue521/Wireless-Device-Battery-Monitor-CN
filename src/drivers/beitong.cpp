@@ -37,11 +37,13 @@ bool IsKp20Receiver(USHORT pid) { return pid == 0x5128; }
 }  // namespace
 
 void PollBeitong(PollContext& ctx) {
+    std::set<std::pair<USHORT, USHORT>> handled;
     for (auto [vid, pid] : ctx.Products(kVid)) {
         if (!IsKp20Receiver(pid)) continue;
         for (const HidColl* c : ctx.Find(vid, pid, [](const HidColl& c) {
                  return c.page() == 0x00FF && c.usage() == 0x0003 && c.outLen() >= 3 && c.inLen() >= 5;
              })) {
+            if (ctx.IsInstanceClaimed(*c)) continue;
             HidDev d;
             if (!d.Open(*c)) continue;
             d.Flush();
@@ -56,15 +58,23 @@ void PollBeitong(PollContext& ctx) {
             if (!found) continue;
             BYTE level = Dec(r[2]);
             if (level > 100) continue;
-            DeviceStatus s;
-            s.key = L"beitong:" + Hex4(pid);
-            s.name = L"BEITONG KP20";
-            s.kind = DeviceKind::Gamepad;
-            s.via = L"2.4 GHz receiver";
-            s.percent = level;
-            s.charging = Dec(r[4]) == 1;
-            ctx.Add(s, vid, pid);
-            break;
+            // One vendor collection per receiver: its path is the stable instance hint, so two
+            // KP20 receivers are reported independently instead of stopping after the first.
+            DeviceObservation o;
+            o.identity.source = DeviceSource::Builtin;
+            o.identity.vid = vid;
+            o.identity.pid = pid;
+            o.identity.legacyKey = L"beitong:" + Hex4(pid);
+            o.identity.instance = c->path;
+            o.name = L"BEITONG KP20";
+            o.kind = DeviceKind::Gamepad;
+            o.via = L"2.4 GHz receiver";
+            o.percent = level;
+            o.charging = Dec(r[4]) == 1;
+            ctx.Add(o, c->path);
+            handled.insert({ vid, pid });
         }
     }
+    // Keep the generic fallbacks off each receiver model that answered.
+    for (auto [vid, pid] : handled) ctx.Claim(vid, pid);
 }

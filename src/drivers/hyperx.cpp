@@ -5,9 +5,13 @@
 // Cloud III S from github.com/LennardKittner/HyperHeadset; Cloud Stinger Core from
 // github.com/davidsantanaalves/HyperBatteryMonitor (also Cloud Core Wireless DTS 0951:173F, verified on hardware);
 // the others follow github.com/Sapd/HeadsetControl.
+// Each headset/dongle is a separate HID device, so two devices of one model are polled and reported
+// on their own. The Haste 2 power-on settle window is tracked per device instance.
 #include "drivers.h"
 
 #include <cmath>
+#include <cwctype>
+#include <map>
 
 namespace {
 
@@ -23,17 +27,55 @@ bool Query(HidDev& d, const std::vector<BYTE>& req, std::vector<BYTE>& resp, int
     }
 }
 
-DeviceStatus Base(USHORT pid, const wchar_t* name) {
-    DeviceStatus s;
-    s.key = L"hyperx:" + Hex4(pid);
-    s.name = name;
-    s.kind = DeviceKind::Headset;
-    s.via = L"2.4 GHz receiver";
-    return s;
+// Identifies the headset/dongle a HID collection belongs to. A Windows path looks like
+//   \\?\hid#vid_03f0&pid_0f98&mi_02&col01#7&2a2b3c4d&0&0000#{guid}
+// and the collections of one interface differ only in "&colNN" and the last "&NNNN" of the
+// instance part. Paths of another shape (e.g. /dev/hidrawN on Linux) already name one device.
+std::wstring DeviceKey(const std::wstring& path) {
+    std::wstring p = path;
+    for (auto& ch : p) ch = (wchar_t)towlower(ch);
+    size_t a = p.find(L'#');
+    size_t b = a == std::wstring::npos ? a : p.find(L'#', a + 1);
+    size_t e = b == std::wstring::npos ? b : p.find(L'#', b + 1);
+    if (e == std::wstring::npos) return p;
+    std::wstring hw = p.substr(a + 1, b - a - 1), inst = p.substr(b + 1, e - b - 1);
+    size_t col = hw.find(L"&col");
+    if (col != std::wstring::npos) hw.erase(col, 6);
+    size_t amp = inst.rfind(L'&');
+    if (amp != std::wstring::npos) inst.erase(amp);
+    return hw + L"#" + inst;
+}
+
+std::vector<std::vector<const HidColl*>> GroupByDevice(const std::vector<const HidColl*>& colls,
+                                                       std::vector<std::wstring>& order) {
+    std::vector<std::vector<const HidColl*>> groups;
+    for (const HidColl* c : colls) {
+        const std::wstring key = DeviceKey(c->path);
+        size_t i = 0;
+        while (i < order.size() && order[i] != key) i++;
+        if (i == order.size()) {
+            order.push_back(key);
+            groups.push_back({});
+        }
+        groups[i].push_back(c);
+    }
+    return groups;
+}
+
+// Shared identity of every HyperX model; the caller adds the instance hint.
+void Init(DeviceObservation& o, const HidColl& c, const wchar_t* name) {
+    o = DeviceObservation{};
+    o.identity.source = DeviceSource::Builtin;
+    o.identity.vid = c.vid;
+    o.identity.pid = c.pid;
+    o.identity.legacyKey = L"hyperx:" + Hex4(c.pid);
+    o.name = name;
+    o.kind = DeviceKind::Headset;
+    o.via = L"2.4 GHz receiver";
 }
 
 // Cloud III Wireless: report 66 <cmd>; 82 -> [2] connected, 8A -> [2] charging, 89 -> [2..3] mV, [4] %.
-bool Cloud3(const HidColl& c, DeviceStatus& s) {
+bool Cloud3(const HidColl& c, DeviceObservation& o) {
     HidDev d;
     if (!d.Open(c)) return false;
     auto q = [&](BYTE cmd, std::vector<BYTE>& r) {
@@ -41,17 +83,17 @@ bool Cloud3(const HidColl& c, DeviceStatus& s) {
     };
     std::vector<BYTE> r;
     if (!q(0x82, r)) return false;
-    s = Base(c.pid, (c.pid == 0x069F || c.pid == 0x0995) ? L"HyperX Cloud II Core Wireless" : L"HyperX Cloud III Wireless");
-    s.connected = r[2] != 0;
-    if (s.connected) {
-        if (q(0x8A, r)) s.charging = r[2] == 1;
-        if (q(0x89, r) && r[4] <= 100) { s.percent = r[4]; s.millivolts = (r[2] << 8) | r[3]; }
+    Init(o, c, (c.pid == 0x069F || c.pid == 0x0995) ? L"HyperX Cloud II Core Wireless" : L"HyperX Cloud III Wireless");
+    o.connected = r[2] != 0;
+    if (o.connected) {
+        if (q(0x8A, r)) o.charging = r[2] == 1;
+        if (q(0x89, r) && r[4] <= 100) { o.percent = r[4]; o.millivolts = (r[2] << 8) | r[3]; }
     }
     return true;
 }
 
 // Cloud II Wireless (HP): report 06 FF BB <cmd>; 02 -> [7] %, 03 -> [4] charging.
-bool Cloud2(const HidColl& c, DeviceStatus& s) {
+bool Cloud2(const HidColl& c, DeviceObservation& o) {
     HidDev d;
     if (!d.Open(c)) return false;
     auto q = [&](BYTE cmd, std::vector<BYTE>& r) {
@@ -60,15 +102,15 @@ bool Cloud2(const HidColl& c, DeviceStatus& s) {
     };
     std::vector<BYTE> r;
     if (!q(0x02, r) || r[7] > 100) return false;
-    s = Base(c.pid, L"HyperX Cloud II Wireless");
-    s.percent = r[7];
-    s.millivolts = (r[5] << 8) | r[6];
-    if (q(0x03, r)) s.charging = r[4] == 1;
+    Init(o, c, L"HyperX Cloud II Wireless");
+    o.percent = r[7];
+    o.millivolts = (r[5] << 8) | r[6];
+    if (q(0x03, r)) o.charging = r[4] == 1;
     return true;
 }
 
 // Cloud II Wireless (Kingston 0951:1718): fixed 62-byte frame, reply 0B 00 BB <cmd>.
-bool Cloud2Kingston(const HidColl& c, DeviceStatus& s) {
+bool Cloud2Kingston(const HidColl& c, DeviceObservation& o) {
     HidDev d;
     if (!d.Open(c)) return false;
     auto q = [&](BYTE cmd, std::vector<BYTE>& r) {
@@ -77,14 +119,14 @@ bool Cloud2Kingston(const HidColl& c, DeviceStatus& s) {
     };
     std::vector<BYTE> r;
     if (!q(0x02, r) || r[7] > 100) return false;
-    s = Base(c.pid, L"HyperX Cloud II Wireless");
-    s.percent = r[7];
-    if (q(0x03, r)) s.charging = r[4] == 1;
+    Init(o, c, L"HyperX Cloud II Wireless");
+    o.percent = r[7];
+    if (q(0x03, r)) o.charging = r[4] == 1;
     return true;
 }
 
 // Cloud Alpha Wireless: 21 BB <cmd>; 03 -> [3]==1 offline, 0C -> [3]==1 charging, 0B -> [3] %.
-bool CloudAlpha(const HidColl& c, DeviceStatus& s) {
+bool CloudAlpha(const HidColl& c, DeviceObservation& o) {
     HidDev d;
     if (!d.Open(c)) return false;
     auto q = [&](BYTE cmd, std::vector<BYTE>& r) {
@@ -92,16 +134,16 @@ bool CloudAlpha(const HidColl& c, DeviceStatus& s) {
     };
     std::vector<BYTE> r;
     if (!q(0x03, r)) return false;
-    s = Base(c.pid, L"HyperX Cloud Alpha Wireless");
-    s.connected = r[3] != 0x01;
-    if (!s.connected) return true;
-    if (q(0x0C, r)) s.charging = r[3] == 0x01;
-    if (q(0x0B, r) && r[3] <= 100) s.percent = r[3];
+    Init(o, c, L"HyperX Cloud Alpha Wireless");
+    o.connected = r[3] != 0x01;
+    if (!o.connected) return true;
+    if (q(0x0C, r)) o.charging = r[3] == 0x01;
+    if (q(0x0B, r) && r[3] <= 100) o.percent = r[3];
     return true;
 }
 
 // Cloud Alpha 2 Wireless: [cmd][sub]; reply [cmd+1][sub]...; 52 01 -> [2] connected, 50 02 -> [2] %, [3] charging.
-bool CloudAlpha2(const HidColl& c, DeviceStatus& s) {
+bool CloudAlpha2(const HidColl& c, DeviceObservation& o) {
     HidDev d;
     if (!d.Open(c)) return false;
     auto q = [&](BYTE cmd, BYTE sub, std::vector<BYTE>& r) {
@@ -109,12 +151,12 @@ bool CloudAlpha2(const HidColl& c, DeviceStatus& s) {
     };
     std::vector<BYTE> r;
     if (!q(0x52, 0x01, r)) return false;
-    s = Base(c.pid, L"HyperX Cloud Alpha 2 Wireless");
-    s.connected = r[2] != 0;
-    if (s.connected && q(0x50, 0x02, r) && r[2] <= 100) {
-        s.percent = r[2];
-        s.charging = r[3] == 0x01;
-        s.millivolts = r[6] | (r[7] << 8);
+    Init(o, c, L"HyperX Cloud Alpha 2 Wireless");
+    o.connected = r[2] != 0;
+    if (o.connected && q(0x50, 0x02, r) && r[2] <= 100) {
+        o.percent = r[2];
+        o.charging = r[3] == 0x01;
+        o.millivolts = r[6] | (r[7] << 8);
     }
     return true;
 }
@@ -124,7 +166,7 @@ bool CloudAlpha2(const HidColl& c, DeviceStatus& s) {
 // From github.com/PMarinov1994/ngenuity-linux-cli (Haste 2 Wireless). Verified on a Core Wireless (03F0:0AB5) and on
 // a Haste 2 Wireless (03F0:0F98, MI_02 FF00:0001, 64-byte reports; level matched NGENUITY, PR #312 by uzumakiprime);
 // the 0D97 dongle is untested. Protocol notes: docs/hyperx_haste_2.md.
-bool HasteWireless(const HidColl& c, DeviceStatus& s) {
+bool HasteWireless(const HidColl& c, DeviceObservation& o) {
     HidDev d;
     if (!d.Open(c)) return false;
     auto q = [&](BYTE cmd, BYTE sub, std::vector<BYTE>& r) {
@@ -140,46 +182,47 @@ bool HasteWireless(const HidColl& c, DeviceStatus& s) {
 
     // For about 5 s after it powers on the mouse reports 40% instead of its real level (measured 2026-11-17 on
     // a Core Wireless: 40% for 2-5 s, then 70%). A reading inside that settle window is not trusted. The first
-    // poll after the app starts assumes the mouse has been on for a while.
-    static ULONGLONG linkUpAt = 0;
-    static bool polled = false;
+    // poll after the app starts assumes the mouse has been on for a while. Tracked per dongle instance.
+    struct LinkState { ULONGLONG linkUpAt = 0; bool polled = false; };
+    static std::map<std::wstring, LinkState> linkStates;
     const ULONGLONG kSettleMs = 6000;
     ULONGLONG now = GetTickCount64();
-    if (!linked) linkUpAt = 0;
-    else if (linkUpAt == 0) linkUpAt = polled ? now : now - kSettleMs;
-    polled = true;
-    bool settled = now - linkUpAt >= kSettleMs;
+    LinkState& state = linkStates[DeviceKey(c.path)];
+    if (!linked) state.linkUpAt = 0;
+    else if (state.linkUpAt == 0) state.linkUpAt = state.polled ? now : now - kSettleMs;
+    state.polled = true;
+    bool settled = now - state.linkUpAt >= kSettleMs;
 
-    s = Base(c.pid, c.pid == 0x0AB5 ? L"HyperX Pulsefire Haste 2 Core Wireless" : L"HyperX Pulsefire Haste 2 Wireless");
-    s.kind = DeviceKind::Mouse;
-    s.connected = linked;
+    Init(o, c, c.pid == 0x0AB5 ? L"HyperX Pulsefire Haste 2 Core Wireless" : L"HyperX Pulsefire Haste 2 Wireless");
+    o.kind = DeviceKind::Mouse;
+    o.connected = linked;
     if (gotBattery && settled) {  // an unsettled reading stays unknown, so the tray keeps the last value dimmed
-        s.percent = r[2];
-        s.charging = r[3] == 0x01 || r[3] == 0x02;
-        s.millivolts = r[6] | (r[7] << 8);
+        o.percent = r[2];
+        o.charging = r[3] == 0x01 || r[3] == 0x02;
+        o.millivolts = r[6] | (r[7] << 8);
     }
     return true;
 }
 
 // Cloud Flight: 21 FF 05 -> [3..4] mV (above 0x100B means charging).
-bool CloudFlight(const HidColl& c, DeviceStatus& s) {
+bool CloudFlight(const HidColl& c, DeviceObservation& o) {
     HidDev d;
     if (!d.Open(c)) return false;
     std::vector<BYTE> r;
     if (!Query(d, { 0x21, 0xFF, 0x05 }, r, 1000, [](const std::vector<BYTE>& r) { return r.size() >= 5; })) return false;
     int mv = (r[3] << 8) | r[4];
-    s = Base(c.pid, L"HyperX Cloud Flight");
-    s.millivolts = mv;
+    Init(o, c, L"HyperX Cloud Flight");
+    o.millivolts = mv;
     if (mv > 0x100B) {
-        s.charging = true;
+        o.charging = true;
     } else if (mv <= 3648) {
-        s.percent = Clamp100((int)(0.00125 * mv));
+        o.percent = Clamp100((int)(0.00125 * mv));
     } else if (mv > 3975) {
-        s.percent = 100;
+        o.percent = 100;
     } else {
         double v = mv;
-        s.percent = Clamp100((int)std::lround(0.00000002547505 * std::pow(v, 4) - 0.0003900299 * std::pow(v, 3) +
-                                              2.238321 * v * v - 5706.256 * v + 5452299.0));
+        o.percent = Clamp100((int)std::lround(0.00000002547505 * std::pow(v, 4) - 0.0003900299 * std::pow(v, 3) +
+                                               2.238321 * v * v - 5706.256 * v + 5452299.0));
     }
     return true;
 }
@@ -187,7 +230,7 @@ bool CloudFlight(const HidColl& c, DeviceStatus& s) {
 // Cloud III S Wireless: report 0C [02 03 01 00 <cmd>]; reply [5] = cmd, [6] = value (FF = invalid).
 //   02 -> [6] == 2 connected, 06 -> [6] %, 48 -> [6] 0 discharging / 1 charging / 2 full.
 // From github.com/LennardKittner/HyperHeadset (cloud_iii_s_wireless.rs).
-bool Cloud3S(const HidColl& c, DeviceStatus& s) {
+bool Cloud3S(const HidColl& c, DeviceObservation& o) {
     HidDev d;
     if (!d.Open(c)) return false;
     auto q = [&](BYTE cmd, std::vector<BYTE>& r) {
@@ -196,11 +239,11 @@ bool Cloud3S(const HidColl& c, DeviceStatus& s) {
     };
     std::vector<BYTE> r;
     if (!q(0x02, r)) return false;
-    s = Base(c.pid, L"HyperX Cloud III S Wireless");
-    s.connected = r[6] == 2;
-    if (!s.connected) return true;
-    if (q(0x06, r) && r[6] <= 100) s.percent = r[6];
-    if (q(0x48, r)) s.charging = r[6] == 1 || r[6] == 2;
+    Init(o, c, L"HyperX Cloud III S Wireless");
+    o.connected = r[6] == 2;
+    if (!o.connected) return true;
+    if (q(0x06, r) && r[6] <= 100) o.percent = r[6];
+    if (q(0x48, r)) o.charging = r[6] == 1 || r[6] == 2;
     return true;
 }
 
@@ -217,7 +260,7 @@ bool Cloud3S(const HidColl& c, DeviceStatus& s) {
 // connection reply [11] == 1 when the headset is on, 3 when it is off; battery reply FF 12 05 with [9] == 03
 // while discharging and 05 while charging. The mV-to-percent curve is the Stinger Core one, not calibrated for
 // this model.
-bool StingerCore(const HidColl& c, DeviceStatus& s) {
+bool StingerCore(const HidColl& c, DeviceObservation& o) {
     static const std::vector<BYTE> kConnection = { 0xFF, 0x07, 0x00, 0xFD, 0x04, 0x00, 0x00, 0x02, 0x82, 0x03,
                                                    0x05, 0x29, 0x0F, 0x00, 0x00, 0x03, 0x68, 0x10, 0x00, 0x00 };
     static const std::vector<BYTE> kBattery = { 0xFF, 0x07, 0x00, 0xFD, 0x04, 0x0C, 0xF1, 0x02, 0x01, 0x04, 0xF0, 0x0C };
@@ -244,14 +287,14 @@ bool StingerCore(const HidColl& c, DeviceStatus& s) {
     std::vector<BYTE> r;
     // The connection reply's header isn't documented, so after 10 stale-looking reads the last one is used.
     if (!exchange(kConnection, r, fresh) && !(ps && r.size() >= 13 && !fresh(r))) return false;
-    s = Base(c.pid, c.pid == 0x173F ? L"HyperX Cloud Core Wireless" : L"HyperX Cloud Stinger Core Wireless");
-    s.connected = r[11] == 0x01;
-    if (!s.connected || !exchange(kBattery, r, battery)) return true;
+    Init(o, c, c.pid == 0x173F ? L"HyperX Cloud Core Wireless" : L"HyperX Cloud Stinger Core Wireless");
+    o.connected = r[11] == 0x01;
+    if (!o.connected || !exchange(kBattery, r, battery)) return true;
     BYTE code = r[9];
     if (code != 0x03 && code != 0x05 && code != 0x06) return true;
-    s.millivolts = r[11] | (r[12] << 8);
-    s.charging = code == 0x05;
-    s.percent = code == 0x06 ? 100 : Interpolate(s.millivolts, code == 0x05 ? kChargingMv : kDischargingMv, kPct, 11);
+    o.millivolts = r[11] | (r[12] << 8);
+    o.charging = code == 0x05;
+    o.percent = code == 0x06 ? 100 : Interpolate(o.millivolts, code == 0x05 ? kChargingMv : kDischargingMv, kPct, 11);
     return true;
 }
 
@@ -259,7 +302,7 @@ struct Model {
     USHORT vid;
     std::vector<USHORT> pids;
     bool (*accept)(const HidColl&);  // which collection carries the protocol
-    bool (*poll)(const HidColl&, DeviceStatus&);
+    bool (*poll)(const HidColl&, DeviceObservation&);
 };
 
 const Model kModels[] = {
@@ -287,11 +330,23 @@ const Model kModels[] = {
 void PollHyperX(PollContext& ctx) {
     for (const auto& m : kModels) {
         for (USHORT pid : m.pids) {
-            if (ctx.IsClaimed(m.vid, pid)) continue;
-            for (const HidColl* c : ctx.Find(m.vid, pid, m.accept)) {
-                DeviceStatus s;
-                if (m.poll(*c, s)) { ctx.Add(s, m.vid, pid); break; }
+            auto colls = ctx.Find(m.vid, pid, m.accept);
+            std::vector<std::wstring> order;
+            auto groups = GroupByDevice(colls, order);
+            bool emitted = false;
+            for (size_t g = 0; g < groups.size(); g++) {
+                const std::wstring& instance = order[g];
+                if (!instance.empty() && ctx.IsInstanceClaimed(instance)) continue;
+                for (const HidColl* c : groups[g]) {
+                    DeviceObservation o;
+                    if (!m.poll(*c, o)) continue;
+                    o.identity.instance = instance;
+                    ctx.Add(o, instance);
+                    emitted = true;
+                    break;
+                }
             }
+            if (emitted) ctx.Claim(m.vid, pid);  // keep the generic HID fallback off this product
         }
     }
 }

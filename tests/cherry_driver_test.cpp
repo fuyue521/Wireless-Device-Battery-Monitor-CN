@@ -85,69 +85,82 @@ int main() {
     // Normal reply: 73%, on battery.
     auto ctx = Poll({ { Reply(73) } });
     assert(writes.size() == 1 && writes[0] == expected);
-    assert(ctx.out.size() == 1);
-    assert(ctx.out[0].percent == 73 && !ctx.out[0].charging && !ctx.out[0].asleep);
-    assert(ctx.out[0].kind == DeviceKind::Keyboard);
-    assert(ctx.out[0].name == L"CHERRY MX 3.0S Wireless");
-    assert(ctx.out[0].key == L"cherry:mx30s");
-    assert(ctx.out[0].via == L"2.4 GHz receiver");
-    assert(ctx.out[0].graceSec > 0);
+    assert(ctx.observations.size() == 1 && ctx.out.empty());
+    {
+        const auto& o = ctx.observations[0];
+        assert(o.percent == 73 && !o.charging && !o.asleep);
+        assert(o.identity.source == DeviceSource::Builtin);
+        assert(o.identity.vid == 0x046A && o.identity.pid == 0x00EA);
+        assert(o.identity.legacyKey == L"cherry:mx30s");
+        assert(o.identity.instance.empty() && o.identity.container.empty());
+        assert(o.kind == DeviceKind::Keyboard);
+        assert(o.name == L"CHERRY MX 3.0S Wireless");
+        assert(o.via == L"2.4 GHz receiver");
+        assert(o.graceSec == 1800);
+    }
     assert(ctx.IsClaimed(0x046A, 0x00EA));
+    assert(!ctx.IsInstanceClaimed(L"test-dongle"));
 
     // USB powered flag is shown as charging.
     ctx = Poll({ { Reply(100, 1) } });
-    assert(ctx.out.size() == 1 && ctx.out[0].percent == 100 && ctx.out[0].charging);
+    assert(ctx.observations.size() == 1 && ctx.observations[0].percent == 100 && ctx.observations[0].charging);
 
     // Unrelated or malformed reports are skipped until the real status reply arrives.
     std::vector<BYTE> shortReply = { 0x04, 0, 0, 0x1A };
     ctx = Poll({ { Reply(50, 0, 0x2B), shortReply, Reply(42) } });
-    assert(ctx.out.size() == 1 && ctx.out[0].percent == 42);
+    assert(ctx.observations.size() == 1 && ctx.observations[0].percent == 42);
 
     // No answer on the first try: the query is repeated once, and a late answer is accepted.
     ctx = Poll({ {}, { Reply(64) } });
     assert(writes.size() == 2 && writes[0] == expected && writes[1] == expected);
-    assert(ctx.out.size() == 1 && ctx.out[0].percent == 64);
+    assert(ctx.observations.size() == 1 && ctx.observations[0].percent == 64);
 
     // Keyboard off or asleep: the dongle stays silent, so nothing is reported (two tries, then give up).
     ctx = Poll({});
-    assert(writes.size() == 2 && ctx.out.empty() && !ctx.IsClaimed(0x046A, 0x00EA));
+    assert(writes.size() == 2 && ctx.observations.empty() && !ctx.IsClaimed(0x046A, 0x00EA));
 
     // Answer without a usable level: shown as asleep with an unknown percentage.
     ctx = Poll({ { Reply(0xFF) } });
-    assert(ctx.out.size() == 1 && ctx.out[0].percent == -1 && ctx.out[0].asleep);
+    assert(ctx.observations.size() == 1 && ctx.observations[0].percent == -1 && ctx.observations[0].asleep);
+    assert(ctx.observations[0].identity.legacyKey == L"cherry:mx30s" && ctx.observations[0].graceSec == 1800);
 
     // Exact matching: other product ids, other usages and the 9-byte FF1C collection are never opened.
     ctx = Poll({ { Reply(80) } }, { Collection(0x01E4) });
-    assert(opens == 0 && writes.empty() && ctx.out.empty());
+    assert(opens == 0 && writes.empty() && ctx.observations.empty());
     ctx = Poll({ { Reply(80) } }, { Collection(0x00EA, 0xFF1C, 0x0092, 9) });
-    assert(opens == 0 && writes.empty() && ctx.out.empty());
+    assert(opens == 0 && writes.empty() && ctx.observations.empty());
     ctx = Poll({ { Reply(80) } }, { Collection(0x00EA, 0xFF00, 0x0092) });
-    assert(opens == 0 && writes.empty() && ctx.out.empty());
+    assert(opens == 0 && writes.empty() && ctx.observations.empty());
     ctx = Poll({ { Reply(80) } }, { Collection(0x00EA, 0xFF1C, 0x0001) });
-    assert(opens == 0 && writes.empty() && ctx.out.empty());
+    assert(opens == 0 && writes.empty() && ctx.observations.empty());
 
     // With the 9-byte collection listed first, only the 64-byte one is used.
     ctx = Poll({ { Reply(55) } }, { Collection(0x00EA, 0xFF1C, 0x0092, 9), Collection() });
-    assert(opens == 1 && ctx.out.size() == 1 && ctx.out[0].percent == 55);
+    assert(opens == 1 && ctx.observations.size() == 1 && ctx.observations[0].percent == 55);
 
     // USB cable (046A:00E3): same query, reported as the same keyboard entry.
     ctx = Poll({ { Reply(91, 1) } }, { Collection(0x00E3) });
     assert(writes.size() == 1 && writes[0] == expected);
-    assert(ctx.out.size() == 1 && ctx.out[0].percent == 91 && ctx.out[0].charging);
-    assert(ctx.out[0].via == L"USB cable" && ctx.out[0].key == L"cherry:mx30s");
+    assert(ctx.observations.size() == 1 && ctx.observations[0].percent == 91 && ctx.observations[0].charging);
+    assert(ctx.observations[0].via == L"USB cable" && ctx.observations[0].identity.legacyKey == L"cherry:mx30s");
+    assert(ctx.observations[0].identity.pid == 0x00E3 && ctx.observations[0].identity.instance.empty());
     assert(ctx.IsClaimed(0x046A, 0x00E3));
 
     // Cable and dongle both attached: only one entry, and the cable is preferred.
     ctx = Poll({ { Reply(90, 1) } }, { Collection(0x00EA), Collection(0x00E3) });
-    assert(opens == 1 && ctx.out.size() == 1 && ctx.out[0].via == L"USB cable" && ctx.out[0].percent == 90);
+    assert(opens == 1 && ctx.observations.size() == 1 && ctx.observations[0].via == L"USB cable" &&
+           ctx.observations[0].percent == 90);
+    assert(ctx.observations[0].identity.pid == 0x00E3 && ctx.observations[0].identity.legacyKey == L"cherry:mx30s");
 
     // Cable present but silent: fall back to the dongle.
     ctx = Poll({ {}, {}, { Reply(60) } }, { Collection(0x00E3), Collection(0x00EA) });
-    assert(writes.size() == 3 && ctx.out.size() == 1 && ctx.out[0].via == L"2.4 GHz receiver" && ctx.out[0].percent == 60);
+    assert(writes.size() == 3 && ctx.observations.size() == 1 && ctx.observations[0].via == L"2.4 GHz receiver" &&
+           ctx.observations[0].percent == 60);
+    assert(ctx.observations[0].identity.pid == 0x00EA && ctx.observations[0].identity.legacyKey == L"cherry:mx30s");
 
     // The 9-byte collection of the cable is never used either.
     ctx = Poll({ { Reply(80) } }, { Collection(0x00E3, 0xFF1C, 0x0092, 9) });
-    assert(opens == 0 && writes.empty() && ctx.out.empty());
+    assert(opens == 0 && writes.empty() && ctx.observations.empty());
 
     // Already claimed by another driver: untouched.
     {
@@ -158,13 +171,13 @@ int main() {
         claimed.colls = { Collection() };
         claimed.Claim(0x046A, 0x00EA);
         PollCherry(claimed);
-        assert(opens == 0 && writes.empty() && claimed.out.empty());
+        assert(opens == 0 && writes.empty() && claimed.observations.empty());
     }
 
     // Open failure (another program holds the channel): no device, no crash.
     openOk = false;
     ctx = Poll({ { Reply(80) } });
-    assert(ctx.out.empty() && writes.empty());
+    assert(ctx.observations.empty() && writes.empty());
     openOk = true;
 
     std::puts("cherry driver test passed");

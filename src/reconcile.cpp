@@ -28,10 +28,13 @@ std::wstring Fold(const std::wstring& text) {
 int SourcePriority(DeviceSource source) {
     switch (source) {
         case DeviceSource::Builtin: return 0;
-        case DeviceSource::HeadsetControl: return 1;
-        case DeviceSource::Bluetooth: return 2;
-        case DeviceSource::GenericHid: return 3;
-        default: return 4;
+        // Legacy built-in drivers still arrive through the transition adapter. They are vendors
+        // too, so they rank above the fallback sources, after explicit built-in observations.
+        case DeviceSource::Unknown: return 1;
+        case DeviceSource::HeadsetControl: return 2;
+        case DeviceSource::Bluetooth: return 3;
+        case DeviceSource::GenericHid: return 4;
+        default: return 5;
     }
 }
 
@@ -51,38 +54,73 @@ bool CompatibleVidPid(const ObservationIdentity& a, const ObservationIdentity& b
     return true;
 }
 
+// Same device name check migrated from the old Bluetooth fallback: exact after folding, or a
+// whole-word prefix of at least 6 characters that is not a bare brand ("PRO" never matches
+// "PRO X"). Keep this narrow so two different devices with similar names are not merged.
+bool SameDeviceName(const std::wstring& a, const std::wstring& b) {
+    if (a.empty() || b.empty()) return false;
+    const std::wstring fa = Fold(a), fb = Fold(b);
+    if (fa == fb) return true;
+    const std::wstring& s = fa.size() <= fb.size() ? fa : fb;
+    const std::wstring& l = fa.size() <= fb.size() ? fb : fa;
+    return s.size() >= 6 && s.find(L' ') != std::wstring::npos && l.compare(0, s.size(), s) == 0 &&
+           (l.size() == s.size() || l[s.size()] == L' ');
+}
+
 // Two observations describe the same connection/link when an explicit relation hint agrees.
 // Names are only used between structured observations, never to merge legacy opaque keys.
 bool SameConnection(const DeviceObservation& a, const DeviceObservation& b) {
     const auto& ia = a.identity;
     const auto& ib = b.identity;
-    if (!ia.legacyKey.empty() || !ib.legacyKey.empty()) {
-        if (!ia.legacyKey.empty() && ia.legacyKey == ib.legacyKey) return true;
+    const bool aStructured = ia.source != DeviceSource::Unknown;
+    const bool bStructured = ib.source != DeviceSource::Unknown;
+
+    // Legacy adapter output: old keys stay opaque, so only an equal hint can identify a connection.
+    if (!aStructured && !bStructured)
+        return !ia.legacyKey.empty() && ia.legacyKey == ib.legacyKey;
+
+    if (aStructured && bStructured) {
+        // Exact structured identity fields always mean the same connection; in particular, a
+        // protocol without instance hints keeps its single-instance behavior even if two reports
+        // use different display names.
+        if (ia.source == ib.source && ia.vid == ib.vid && ia.pid == ib.pid && ia.container == ib.container &&
+            ia.instance == ib.instance)
+            return true;
+        // A shared compatibility key is still the same row for legacy single-instance behavior.
+        // When two observations carry distinct instance hints they are two devices of one model.
+        if (!ia.legacyKey.empty() && ia.legacyKey == ib.legacyKey && SameInstance(ia.instance, ib.instance))
+            return true;
         if (!ia.container.empty() && !ib.container.empty())
             return Fold(ia.container) == Fold(ib.container) && SameInstance(ia.instance, ib.instance);
-        return false;
-    }
-    // Exact structured identity fields always mean the same connection; in particular, a protocol
-    // without instance hints keeps its single-instance behavior even if two reports use different
-    // display names.
-    if (ia.source == ib.source && ia.vid == ib.vid && ia.pid == ib.pid && ia.container == ib.container &&
-        ia.instance == ib.instance)
+        if (!SameDeviceName(a.name, b.name) || !CompatibleVidPid(ia, ib) ||
+            !SameInstance(ia.instance, ib.instance) || !(ia.vid || ia.pid || ib.vid || ib.pid))
+            return false;
+        // Bluetooth and another live HID link of the same headset are two real readings. Only an
+        // offline residual is folded into the live row.
+        if ((ia.source == DeviceSource::Bluetooth || ib.source == DeviceSource::Bluetooth) &&
+            OnlineTier(a) > 0 && OnlineTier(b) > 0)
+            return false;
         return true;
-    if (!ia.container.empty() && !ib.container.empty()) {
-        return Fold(ia.container) == Fold(ib.container) && SameInstance(ia.instance, ib.instance);
     }
-    // At most one side has a container (or neither does): fall back to an exact name match for
-    // structured observations that also agree on VID/PID and instance hints. This is the existing
-    // verified same-device path; similar-looking names with conflicting containers never match
-    // because the container comparison above already returned false.
-    return !a.name.empty() && Fold(a.name) == Fold(b.name) && CompatibleVidPid(ia, ib) &&
-           SameInstance(ia.instance, ib.instance) && (ia.vid || ia.pid || ib.vid || ib.pid);
+
+    // One side is a structured fallback observation and the other is a legacy built-in driver.
+    if (!ia.legacyKey.empty() && ia.legacyKey == ib.legacyKey) return true;
+    if (!ia.container.empty() && !ib.container.empty() &&
+        Fold(ia.container) == Fold(ib.container) && SameInstance(ia.instance, ib.instance))
+        return true;
+    if (!SameDeviceName(a.name, b.name) || !CompatibleVidPid(ia, ib) ||
+        !SameInstance(ia.instance, ib.instance) || !(ia.vid || ia.pid || ib.vid || ib.pid))
+        return false;
+    const DeviceSource structuredSource = aStructured ? ia.source : ib.source;
+    if (structuredSource == DeviceSource::Bluetooth && OnlineTier(a) > 0 && OnlineTier(b) > 0) return false;
+    return true;
 }
 
 bool CandidateWins(const DeviceObservation& candidate, const DeviceObservation& current) {
     // Legacy duplicates are the same tray entry: the old result map let the later observation
     // overwrite the earlier one, and `--list` compatibility relies on that.
-    if (!candidate.identity.legacyKey.empty() &&
+    if (candidate.identity.source == DeviceSource::Unknown && current.identity.source == DeviceSource::Unknown &&
+        !candidate.identity.legacyKey.empty() &&
         candidate.identity.legacyKey == current.identity.legacyKey)
         return true;
     const int candidateTier = OnlineTier(candidate);
@@ -107,7 +145,11 @@ bool HasReading(const DeviceObservation& o) {
 
 std::wstring CandidateKey(const DeviceObservation& o) {
     const auto& id = o.identity;
-    if (!id.legacyKey.empty()) return L"legacy|" + id.legacyKey;
+    if (!id.legacyKey.empty()) {
+        std::wstring key = L"legacy|" + id.legacyKey;
+        if (!id.instance.empty()) key += L"|" + Fold(id.instance);
+        return key;
+    }
     if (!id.container.empty()) return L"cont|" + Fold(id.container) + L"|" + Fold(id.instance);
     return L"model|" + Hex4(id.vid) + L":" + Hex4(id.pid) + L"|" + Fold(o.name) + L"|" + Fold(id.instance);
 }
@@ -170,7 +212,10 @@ struct DisjointSet {
 struct Reconciler::Impl {
     struct Session {
         std::wstring key;       // canonical connection key (stable across source winner changes)
+        ObservationIdentity lastIdentity;  // identity hints from the last observation
         DeviceSnapshot snapshot;
+        bool claimedThisRound = false;
+        bool removeThisRound = false;
     };
     std::vector<Session> sessions;
     std::vector<DeviceSnapshot> snapshots;
@@ -201,6 +246,7 @@ Reconciler::Result Reconciler::Reconcile(const std::vector<DeviceObservation>& o
         std::wstring key;
         size_t winner = 0;
         bool hasWinner = false;
+        std::vector<size_t> members;
     };
     std::vector<Group> groups;
     std::vector<size_t> rootGroup(observations.size(), (size_t)-1);
@@ -212,7 +258,10 @@ Reconciler::Result Reconciler::Reconcile(const std::vector<DeviceObservation>& o
             group.key = CandidateKey(observations[i]);
             group.winner = i;
             group.hasWinner = true;
+            group.members.push_back(i);
             groups.push_back(group);
+        } else {
+            groups[rootGroup[root]].members.push_back(i);
         }
         Group& group = groups[rootGroup[root]];
         const std::wstring candidate = CandidateKey(observations[i]);
@@ -235,10 +284,34 @@ Reconciler::Result Reconciler::Reconcile(const std::vector<DeviceObservation>& o
             }
         }
     }
+    auto observationForSession = [](const Impl::Session& session) {
+        DeviceObservation o;
+        o.identity = session.lastIdentity;
+        o.name = session.snapshot.status.name;
+        o.via = session.snapshot.status.via;
+        o.kind = session.snapshot.status.kind;
+        o.percent = session.snapshot.status.percent;
+        o.charging = session.snapshot.status.charging;
+        o.asleep = session.snapshot.status.asleep;
+        o.connected = session.snapshot.status.connected;
+        o.millivolts = session.snapshot.status.millivolts;
+        o.graceSec = session.snapshot.status.graceSec;
+        return o;
+    };
+    auto groupMatchesSession = [&](const Group& group, const Impl::Session& session) {
+        if (session.key == group.key) return true;
+        const DeviceObservation previous = observationForSession(session);
+        for (size_t member : group.members)
+            if (SameConnection(observations[member], previous)) return true;
+        return false;
+    };
+
     for (size_t i = 0; i < groups.size(); i++) {
         if (!dropped[i]) continue;
-        auto session = std::find_if(impl_->sessions.begin(), impl_->sessions.end(),
-                                    [&](const Impl::Session& s) { return s.key == groups[i].key; });
+        const DeviceIdentity droppedIdentity = MakeIdentity(observations[groups[i].winner].identity);
+        auto session = std::find_if(impl_->sessions.begin(), impl_->sessions.end(), [&](const Impl::Session& s) {
+            return s.key == groups[i].key || s.snapshot.identity.key == droppedIdentity.key;
+        });
         if (session != impl_->sessions.end()) {
             result.changes.push_back({ ReconcileChangeKind::Removed, session->snapshot });
             impl_->sessions.erase(session);
@@ -251,19 +324,73 @@ Reconciler::Result Reconciler::Reconcile(const std::vector<DeviceObservation>& o
     for (size_t i = 0; i < groups.size(); i++) {
         if (dropped[i]) continue;
         const auto& winner = observations[groups[i].winner];
-        if (!winner.identity.legacyKey.empty() || OnlineTier(winner) != 0 || HasReading(winner)) continue;
+        if (winner.identity.source == DeviceSource::Unknown || OnlineTier(winner) != 0 || HasReading(winner)) continue;
         const bool known = std::any_of(impl_->sessions.begin(), impl_->sessions.end(),
-                                       [&](const Impl::Session& s) { return s.key == groups[i].key; });
+                                       [&](const Impl::Session& s) { return groupMatchesSession(groups[i], s); });
         if (!known) skipped[i] = true;
     }
 
-    std::vector<std::wstring> activeKeys;
-    for (size_t gi = 0; gi < groups.size(); gi++)
-        if (!dropped[gi] && !skipped[gi]) activeKeys.push_back(groups[gi].key);
+    // Update sessions in group (first-seen) order. A group can be matched by its canonical key or
+    // by a relation hint when a new source starts reporting a device that already had a session.
+    for (size_t gi = 0; gi < groups.size(); gi++) {
+        if (dropped[gi] || skipped[gi]) continue;
+        const Group& group = groups[gi];
+        const DeviceObservation& winner = observations[group.winner];
+        const DeviceIdentity identity = MakeIdentity(winner.identity);
+        DeviceSnapshot next = SnapshotFromObservation(winner, identity, nowMs);
+
+        std::vector<size_t> matches;
+        for (size_t si = 0; si < impl_->sessions.size(); si++)
+            if (!impl_->sessions[si].claimedThisRound && !impl_->sessions[si].removeThisRound &&
+                groupMatchesSession(group, impl_->sessions[si]))
+                matches.push_back(si);
+        size_t primary = impl_->sessions.size();
+        for (size_t si : matches) {
+            if (impl_->sessions[si].key == group.key) {
+                primary = si;
+                break;
+            }
+            if (primary == impl_->sessions.size() && impl_->sessions[si].snapshot.identity.key == identity.key)
+                primary = si;
+        }
+        if (primary == impl_->sessions.size() && !matches.empty()) primary = matches.front();
+        for (size_t si : matches) {
+            impl_->sessions[si].claimedThisRound = true;
+            if (si != primary) impl_->sessions[si].removeThisRound = true;
+        }
+        if (primary == impl_->sessions.size()) {
+            result.changes.push_back({ ReconcileChangeKind::Added, next });
+            Impl::Session session;
+            session.key = group.key;
+            session.lastIdentity = winner.identity;
+            session.snapshot = next;
+            session.claimedThisRound = true;
+            impl_->sessions.push_back(session);
+        } else {
+            Impl::Session& session = impl_->sessions[primary];
+            if (session.snapshot.lastPercent >= 0 && next.lastPercent < 0)
+                next.lastPercent = session.snapshot.lastPercent;
+            const bool changed = !SameSnapshot(session.snapshot, next);
+            session.key = group.key;
+            session.lastIdentity = winner.identity;
+            session.snapshot = next;
+            if (changed) result.changes.push_back({ ReconcileChangeKind::Updated, next });
+        }
+    }
+
+    for (auto it = impl_->sessions.begin(); it != impl_->sessions.end();) {
+        if (!it->removeThisRound) {
+            ++it;
+            continue;
+        }
+        result.changes.push_back({ ReconcileChangeKind::Removed, it->snapshot });
+        it = impl_->sessions.erase(it);
+    }
 
     // Sessions that were not observed this round age; grace keeps them asleep for a while.
     for (auto it = impl_->sessions.begin(); it != impl_->sessions.end();) {
-        if (std::find(activeKeys.begin(), activeKeys.end(), it->key) != activeKeys.end()) {
+        if (it->claimedThisRound) {
+            it->claimedThisRound = false;
             ++it;
             continue;
         }
@@ -288,27 +415,6 @@ Reconciler::Result Reconciler::Reconcile(const std::vector<DeviceObservation>& o
             if (!SameSnapshot(before, snapshot))
                 result.changes.push_back({ ReconcileChangeKind::Updated, snapshot });
             ++it;
-        }
-    }
-
-    // Update sessions in group (first-seen) order.
-    for (size_t gi = 0; gi < groups.size(); gi++) {
-        if (dropped[gi] || skipped[gi]) continue;
-        const auto& group = groups[gi];
-        const DeviceObservation& winner = observations[group.winner];
-        const DeviceIdentity identity = MakeIdentity(winner.identity);
-        DeviceSnapshot next = SnapshotFromObservation(winner, identity, nowMs);
-        auto session = std::find_if(impl_->sessions.begin(), impl_->sessions.end(),
-                                    [&](const Impl::Session& s) { return s.key == group.key; });
-        if (session == impl_->sessions.end()) {
-            result.changes.push_back({ ReconcileChangeKind::Added, next });
-            impl_->sessions.push_back({ group.key, next });
-        } else {
-            if (session->snapshot.lastPercent >= 0 && next.lastPercent < 0)
-                next.lastPercent = session->snapshot.lastPercent;
-            const bool changed = !SameSnapshot(session->snapshot, next);
-            session->snapshot = next;
-            if (changed) result.changes.push_back({ ReconcileChangeKind::Updated, next });
         }
     }
     impl_->snapshots.clear();

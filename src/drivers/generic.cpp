@@ -12,7 +12,6 @@
 
 #include <algorithm>
 #include <cstring>
-#include <cwctype>
 #include <map>
 
 namespace {
@@ -82,33 +81,6 @@ std::wstring StripServiceSuffix(std::wstring n) {
     return n;
 }
 
-// Windows names a Bluetooth device from its own cache ("MCHOSE V9 PRO") while headsetcontrol.exe
-// prints the vendor's product string ("MCHOSE V9 Pro Wireless"), so one headset can show up under
-// two names. Fold case and runs of whitespace before comparing.
-std::wstring FoldedName(const std::wstring& n) {
-    std::wstring r;
-    for (wchar_t ch : n) {
-        if (iswspace(ch)) {
-            if (!r.empty() && r.back() != L' ') r += L' ';
-        } else {
-            r += (wchar_t)towlower(ch);
-        }
-    }
-    if (!r.empty() && r.back() == L' ') r.pop_back();
-    return r;
-}
-
-// Deliberately narrow: the shorter name must be a whole-word prefix of at least 6 characters and more
-// than a bare brand ("MCHOSE" never matches "MCHOSE V9 Pro Wireless"), so "V9 Pro" does not match
-// "V9 Pro2" either. Every rejected pair just keeps today's two rows.
-bool SameDeviceName(const std::wstring& a, const std::wstring& b) {
-    const std::wstring fa = FoldedName(a), fb = FoldedName(b);
-    const std::wstring& s = fa.size() <= fb.size() ? fa : fb;
-    const std::wstring& l = fa.size() <= fb.size() ? fb : fa;
-    return s.size() >= 6 && s.find(L' ') != std::wstring::npos && l.compare(0, s.size(), s) == 0 &&
-           (l.size() == s.size() || l[s.size()] == L' ');
-}
-
 // Container id ("{...}") of the physical device an HID interface belongs to, formatted like
 // PollBluetooth's keys, or "" if unknown. Uses SetupAPI: CM_Get_Device_Interface_PropertyW is
 // missing from older MinGW import libraries.
@@ -146,8 +118,6 @@ void PollGenericHid(PollContext& ctx) {
         if (c.page() == 0x84 || c.page() == 0x85) continue;  // UPS / power supplies
         if (std::find(digitizers.begin(), digitizers.end(), std::make_pair(c.vid, c.pid)) != digitizers.end()) continue;
         if (!c.caps.NumberFeatureValueCaps && !c.caps.NumberInputValueCaps) continue;
-        // Same physical device already shown with Windows' Bluetooth level (its HID field can read 0).
-        if (!ctx.btContainers.empty() && ctx.btContainers.count(ContainerOf(c.path))) continue;
         HANDLE h = CreateFileW(c.path.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
         if (h == INVALID_HANDLE_VALUE) continue;
         PHIDP_PREPARSED_DATA pp;
@@ -191,15 +161,20 @@ void PollGenericHid(PollContext& ctx) {
         HidD_FreePreparsedData(pp);
         CloseHandle(h);
         if (pct < 0) continue;
-        DeviceStatus s;
-        s.name = HidProduct(c);
-        if (s.name.empty()) s.name = L"Wireless device";
-        s.key = L"hid:" + Hex4(c.vid) + L":" + Hex4(c.pid);
-        s.via = L"HID";
-        s.kind = KindFromCollections(ctx.colls, c.vid, c.pid);
-        if (s.kind == DeviceKind::Other) s.kind = GuessKind(s.name);
-        s.percent = pct;
-        ctx.Add(s, c.vid, c.pid);
+        DeviceObservation o;
+        o.identity.source = DeviceSource::GenericHid;
+        o.identity.vid = c.vid;
+        o.identity.pid = c.pid;
+        o.identity.container = ContainerOf(c.path);
+        o.identity.legacyKey = L"hid:" + Hex4(c.vid) + L":" + Hex4(c.pid);
+        o.name = HidProduct(c);
+        if (o.name.empty()) o.name = L"Wireless device";
+        o.via = L"HID";
+        o.kind = KindFromCollections(ctx.colls, c.vid, c.pid);
+        if (o.kind == DeviceKind::Other) o.kind = GuessKind(o.name);
+        o.percent = pct;
+        ctx.Add(o);
+        ctx.Claim(c.vid, c.pid);  // keep the old single-instance probe/first-row behavior
     }
 }
 
@@ -260,56 +235,41 @@ void PollBluetooth(PollContext& ctx) {
     }
     SetupDiDestroyDeviceInfoList(di);
 
-    // Physical devices a driver above already reported over a HID interface on the Bluetooth link
-    // itself (e.g. Logitech HID++ names the LIFT "Logitech LIFT VERTICAL ERGONOMIC MOUSE" while
-    // Bluetooth calls it "LIFT", so the name check below misses it).
-    std::set<std::wstring> reported;
     std::map<std::wstring, std::pair<USHORT, USHORT>> hidIds;  // container id -> HID vid/pid on that device
     for (const auto& c : ctx.colls) {
         std::wstring cont = HidContainer(c.path);
         hidIds[cont] = { c.vid, c.pid };
-        if (ctx.IsClaimed(c.vid, c.pid)) reported.insert(cont);
     }
 
     for (auto& [cid, f] : battery) {
-        if (reported.count(cid)) continue;
         auto mc = containerConn.find(cid);
         if (mc != containerConn.end() ? !mc->second : !f.connected) continue;
-        DeviceStatus s;
-        s.key = L"bt:" + cid;
+        DeviceObservation o;
+        o.identity.source = DeviceSource::Bluetooth;
+        o.identity.container = cid;
+        o.identity.legacyKey = L"bt:" + cid;
         auto it = containerName.find(cid);
-        s.name = (it != containerName.end() && !it->second.empty()) ? it->second : f.name;
-        if (s.name.empty()) s.name = L"Bluetooth device";
-        // Skip devices a vendor driver already reported over HID++ / Bragi on the same link.
-        bool dup = false;
-        for (auto& o : ctx.out) dup |= o.name == s.name;
-        if (dup) continue;
-        // A headset that moved to Bluetooth leaves its 2.4 GHz adapter row behind: the adapter is still
-        // enumerated but reports connected=false, and the level now comes over the Bluetooth link.
-        // Those are two containers, so the check above cannot merge them, and the exact name misses as
-        // soon as headsetcontrol.exe's product string differs by a qualifier (SameDeviceName). Drop the
-        // offline row and add this one. Both links live at the same time keeps both rows: that is a real
-        // setup with two readings, not a leftover. The (vid, pid) stays claimed, so the HID fallback
-        // below does not bring the dropped row back.
-        auto stale = std::find_if(ctx.out.begin(), ctx.out.end(), [&](const DeviceStatus& o) {
-            return o.via == L"HeadsetControl" && !o.connected && SameDeviceName(o.name, s.name);
-        });
-        if (stale != ctx.out.end()) ctx.out.erase(stale);
-        s.via = L"Bluetooth";
-        s.percent = f.pct;
+        o.name = (it != containerName.end() && !it->second.empty()) ? it->second : f.name;
+        if (o.name.empty()) o.name = L"Bluetooth device";
+        o.via = L"Bluetooth";
+        o.percent = f.pct;
         auto cod = containerCod.find(cid);
-        s.kind = cod != containerCod.end() ? KindFromClassOfDevice(cod->second) : DeviceKind::Other;
-        if (s.kind == DeviceKind::Other) {
+        o.kind = cod != containerCod.end() ? KindFromClassOfDevice(cod->second) : DeviceKind::Other;
+        if (o.kind == DeviceKind::Other) {
             auto cat = containerCat.find(cid);
-            if (cat != containerCat.end()) s.kind = KindFromCategory(cat->second);
+            if (cat != containerCat.end()) o.kind = KindFromCategory(cat->second);
         }
         // Bluetooth LE devices have no class of device; their HID collections tell a mouse from a keyboard.
         auto ids = hidIds.find(cid);
-        if (ids != hidIds.end()) s.vid = ids->second.first;
-        if (s.kind == DeviceKind::Other && ids != hidIds.end()) s.kind = KindFromBleIds(ids->second.first, ids->second.second);
-        if (s.kind == DeviceKind::Other && ids != hidIds.end()) s.kind = KindFromCollections(ctx.colls, ids->second.first, ids->second.second);
-        if (s.kind == DeviceKind::Other) s.kind = GuessKind(s.name);
-        ctx.out.push_back(s);
-        ctx.btContainers.insert(cid);
+        if (ids != hidIds.end()) {
+            o.identity.vid = ids->second.first;
+            o.identity.pid = ids->second.second;
+        }
+        if (o.kind == DeviceKind::Other && ids != hidIds.end())
+            o.kind = KindFromBleIds(ids->second.first, ids->second.second);
+        if (o.kind == DeviceKind::Other && ids != hidIds.end())
+            o.kind = KindFromCollections(ctx.colls, ids->second.first, ids->second.second);
+        if (o.kind == DeviceKind::Other) o.kind = GuessKind(o.name);
+        ctx.Add(o);
     }
 }

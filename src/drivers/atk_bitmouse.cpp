@@ -46,22 +46,33 @@ int Query(HidDev& d, BYTE cmd) {
 
 void PollAtkBitmouse(PollContext& ctx) {
     if (ctx.IsClaimed(kVid, kNanoDongle)) return;
+    bool emitted = false;
     for (const HidColl* c : ctx.Find(kVid, kNanoDongle, [](const HidColl& c) {
              return c.page() == 0xFF05 && c.usage() == 0x0001 && c.outLen() >= 64 && c.inLen() >= 8;
          })) {
+        if (ctx.IsInstanceClaimed(*c)) continue;
         HidDev d;
         if (!d.Open(*c)) continue;
         int level = Query(d, 0x07);
         if (level < 1 || level > 100) continue;  // asleep / off, or no valid reading
-        DeviceStatus s;
-        s.key = L"atknk:" + Hex4(kNanoDongle);
-        s.name = L"ATK / VXE NK mouse";  // the dongle is shared by several NearLink models
-        s.kind = DeviceKind::Mouse;
-        s.via = L"2.4 GHz receiver";
-        s.graceSec = 1800;  // the dongle stops answering while the mouse sleeps: keep the last value
-        s.percent = level;
-        s.charging = Query(d, 0x0F) == 1;
-        ctx.Add(s, kVid, kNanoDongle);
-        break;
+        // One vendor collection per dongle: its path is the stable instance hint, so two NK
+        // dongles are reported independently instead of stopping after the first.
+        DeviceObservation o;
+        o.identity.source = DeviceSource::Builtin;
+        o.identity.vid = kVid;
+        o.identity.pid = kNanoDongle;
+        o.identity.legacyKey = L"atknk:" + Hex4(kNanoDongle);
+        o.identity.instance = c->path;
+        o.name = L"ATK / VXE NK mouse";  // the dongle is shared by several NearLink models
+        o.kind = DeviceKind::Mouse;
+        o.via = L"2.4 GHz receiver";
+        o.graceSec = 1800;  // the dongle stops answering while the mouse sleeps: keep the last value
+        o.percent = level;
+        o.charging = Query(d, 0x0F) == 1;
+        ctx.Add(o, c->path);
+        emitted = true;
     }
+    // A silent dongle was never claimed before; only keep the generic fallbacks off when a mouse
+    // actually answered.
+    if (emitted) ctx.Claim(kVid, kNanoDongle);
 }

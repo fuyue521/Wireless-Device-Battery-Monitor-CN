@@ -84,19 +84,25 @@ void PollCherry(PollContext& ctx) {
             std::vector<BYTE> reply;
             if (!Query(*c, reply)) continue;  // keyboard off or asleep: show nothing (last value is kept for a while)
 
-            DeviceStatus s;
-            s.key = L"cherry:mx30s";  // same entry whichever way the keyboard is connected
-            s.name = L"CHERRY MX 3.0S Wireless";
-            s.kind = DeviceKind::Keyboard;
-            s.via = m.via;
+            // The dongle and the USB cable are two links of the same keyboard and share one key;
+            // the status reply has no per-unit id, so this stays a single logical instance.
+            DeviceObservation o;
+            o.identity.source = DeviceSource::Builtin;
+            o.identity.vid = kVid;
+            o.identity.pid = m.pid;
+            o.identity.legacyKey = L"cherry:mx30s";  // same entry whichever way the keyboard is connected
+            o.name = L"CHERRY MX 3.0S Wireless";
+            o.kind = DeviceKind::Keyboard;
+            o.via = m.via;
             if (reply[8] <= 100) {
-                s.percent = reply[8];
-                s.charging = reply[9] != 0;  // USB powered, i.e. plugged in
+                o.percent = reply[8];
+                o.charging = reply[9] != 0;  // USB powered, i.e. plugged in
             } else {
-                s.asleep = true;  // answered without a usable level
+                o.asleep = true;  // answered without a usable level
             }
-            s.graceSec = 1800;  // the dongle stops answering while the keyboard sleeps
-            ctx.Add(s, kVid, m.pid);
+            o.graceSec = 1800;  // the dongle stops answering while the keyboard sleeps
+            ctx.Add(o);
+            ctx.Claim(kVid, m.pid);
             return;
         }
     }

@@ -32,7 +32,7 @@ const GUID kSppLegacy = { 0x00001102, 0x0000, 0x1000, { 0x80, 0x00, 0x00, 0x80, 
 
 const DEVPROPKEY kIsConnected = { { 0x83DA6326, 0x97A6, 0x4088, { 0x94, 0x53, 0xA1, 0x92, 0x3F, 0x57, 0x3B, 0x29 } }, 15 };
 
-struct Buds { std::wstring name; std::wstring addrText; ULONGLONG addr; };
+struct Buds { std::wstring name; std::wstring addrText; ULONGLONG addr; std::wstring container; };
 
 bool LooksLikeBuds(const std::wstring& name) {
     std::wstring n = name;
@@ -67,7 +67,16 @@ std::vector<Buds> FindConnectedBuds() {
             t != DEVPROP_TYPE_STRING)
             continue;
         if (!LooksLikeBuds(name)) continue;
-        out.push_back({ name, hex, addr });
+        // Same physical-device container id PollBluetooth uses, so both observations describe the
+        // same link if Windows also exposes a battery level for these earbuds.
+        std::wstring container;
+        GUID containerId{};
+        if (SetupDiGetDevicePropertyW(di, &dd, &DEVPKEY_Device_ContainerId, &t, (PBYTE)&containerId,
+                                      sizeof(containerId), nullptr, 0) && t == DEVPROP_TYPE_GUID) {
+            wchar_t text[64];
+            if (StringFromGUID2(containerId, text, 64) > 0) container = text;
+        }
+        out.push_back({ name, hex, addr, container });
     }
     SetupDiDestroyDeviceInfoList(di);
     return out;
@@ -134,17 +143,24 @@ void PollGalaxyBuds(PollContext& ctx) {
         bool ok = ReadStatus(b.addr, kSppNew, false, st) || ReadStatus(b.addr, kSppStandard, false, st) ||
                   ReadStatus(b.addr, kSppLegacy, true, st);
         if (!ok) continue;
-        DeviceStatus s;
-        s.key = L"galaxybuds:" + b.addrText;
-        s.name = b.name;  // the same name the Bluetooth fallback uses, so it skips these earbuds
-        s.via = L"Bluetooth";
-        s.kind = DeviceKind::Headset;
+        // Each connected earbud set is identified by its Bluetooth address, so two sets stay
+        // separate; there is no USB/HID vendor or product id on this RFCOMM link.
+        DeviceObservation o;
+        o.identity.source = DeviceSource::Builtin;
+        o.identity.vid = 0;
+        o.identity.pid = 0;
+        o.identity.container = b.container;
+        o.identity.instance = b.addrText;
+        o.identity.legacyKey = L"galaxybuds:" + b.addrText;
+        o.name = b.name;  // the same name the Bluetooth fallback uses, so it skips these earbuds
+        o.via = L"Bluetooth";
+        o.kind = DeviceKind::Headset;
         // The tray shows the lower of the two earbuds; the tooltip lists all three parts.
-        if (st.left >= 0 && st.right >= 0) s.percent = st.left < st.right ? st.left : st.right;
-        else s.percent = st.left >= 0 ? st.left : st.right;
-        s.detail = L"L " + Pct(st.left) + L", R " + Pct(st.right);
-        if (st.caseLevel >= 0) s.detail += L", case " + Pct(st.caseLevel);
-        s.graceSec = 180;  // a busy link (Galaxy Buds app open) should not make them flicker
-        ctx.out.push_back(s);
+        if (st.left >= 0 && st.right >= 0) o.percent = st.left < st.right ? st.left : st.right;
+        else o.percent = st.left >= 0 ? st.left : st.right;
+        o.detail = L"L " + Pct(st.left) + L", R " + Pct(st.right);
+        if (st.caseLevel >= 0) o.detail += L", case " + Pct(st.caseLevel);
+        o.graceSec = 180;  // a busy link (Galaxy Buds app open) should not make them flicker
+        ctx.Add(o, b.addrText);
     }
 }

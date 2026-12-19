@@ -19,10 +19,14 @@
 //  * 37: charging state (1 = charging)
 //  * 36: link state (0 = no link to the mouse; xpanel clears the RSSI then)
 // The mouse on its own cable (361D:0102, 0310, 0311) is not covered: its report ids are not known.
+// Each dongle is a separate HID device: candidate collections are grouped by device, so two dongles
+// of one model are polled and reported on their own while several candidate usages of one dongle
+// still count as one device.
 #include "drivers.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cwctype>
 
 namespace {
 
@@ -41,6 +45,41 @@ const Model kModels[] = {
     { 0x0300, L"Finalmouse Starlight X", true, 0x01, 0x02, 57 },
     { 0x0301, L"Finalmouse Starlight X", true, 0x01, 0x02, 57 },
 };
+
+// Identifies the dongle a HID collection belongs to. A Windows path looks like
+//   \\?\hid#vid_361d&pid_0100&mi_01&col01#7&2a2b3c4d&0&0000#{guid}
+// and the collections of one interface differ only in "&colNN" and the last "&NNNN" of the
+// instance part. Paths of another shape (e.g. /dev/hidrawN on Linux) already name one device.
+std::wstring DeviceKey(const std::wstring& path) {
+    std::wstring p = path;
+    for (auto& ch : p) ch = (wchar_t)towlower(ch);
+    size_t a = p.find(L'#');
+    size_t b = a == std::wstring::npos ? a : p.find(L'#', a + 1);
+    size_t e = b == std::wstring::npos ? b : p.find(L'#', b + 1);
+    if (e == std::wstring::npos) return p;
+    std::wstring hw = p.substr(a + 1, b - a - 1), inst = p.substr(b + 1, e - b - 1);
+    size_t col = hw.find(L"&col");
+    if (col != std::wstring::npos) hw.erase(col, 6);
+    size_t amp = inst.rfind(L'&');
+    if (amp != std::wstring::npos) inst.erase(amp);
+    return hw + L"#" + inst;
+}
+
+std::vector<std::vector<const HidColl*>> GroupByDevice(const std::vector<const HidColl*>& colls,
+                                                       std::vector<std::wstring>& order) {
+    std::vector<std::vector<const HidColl*>> groups;
+    for (const HidColl* c : colls) {
+        const std::wstring key = DeviceKey(c->path);
+        size_t i = 0;
+        while (i < order.size() && order[i] != key) i++;
+        if (i == order.size()) {
+            order.push_back(key);
+            groups.push_back({});
+        }
+        groups[i].push_back(c);
+    }
+    return groups;
+}
 
 // xpanel's voltage curve: linear between the calibration points, rounded to the nearest percent.
 int PercentFromMillivolts(int mv) {
@@ -119,38 +158,51 @@ bool Query(HidDev& d, const Model& m, Status& st) {
 
 void PollFinalmouse(PollContext& ctx) {
     for (const Model& m : kModels) {
-        if (ctx.IsClaimed(kVid, m.pid)) continue;
         auto colls = ctx.Find(kVid, m.pid, [&m](const HidColl& c) {
             return c.page() == 0xFF00 && (m.slx || c.usage() == 1) && c.inLen() >= 4 && c.outLen() >= 4;
         });
-        // The SLX vendor usage is not known; try usage 1 (the ULX one) first.
-        std::stable_sort(colls.begin(), colls.end(), [](const HidColl* a, const HidColl* b) {
-            return (a->usage() == 1) > (b->usage() == 1);
-        });
-        for (const HidColl* c : colls) {
-            HidDev d;
-            if (!d.Open(*c)) continue;
-            Status st;
-            if (!Query(d, m, st)) continue;
-            DeviceStatus s;
-            if (st.soc >= 0) {
-                s.percent = st.soc;
-            } else if (st.mv > 0) {
-                s.percent = PercentFromMillivolts(st.mv);
-            } else if (st.link == 0) {
-                s.asleep = true;  // the dongle answered, the mouse is asleep or off: keep the last value
-            } else {
-                continue;  // no answer: the UI keeps the last reading dimmed during the grace period
+        std::vector<std::wstring> order;
+        auto groups = GroupByDevice(colls, order);
+        bool emitted = false;
+        for (size_t g = 0; g < groups.size(); g++) {
+            const std::wstring& instance = order[g];
+            if (!instance.empty() && ctx.IsInstanceClaimed(instance)) continue;
+            // The SLX vendor usage is not known; try usage 1 (the ULX one) first.
+            std::vector<const HidColl*> candidates = groups[g];
+            std::stable_sort(candidates.begin(), candidates.end(), [](const HidColl* a, const HidColl* b) {
+                return (a->usage() == 1) > (b->usage() == 1);
+            });
+            for (const HidColl* c : candidates) {
+                HidDev d;
+                if (!d.Open(*c)) continue;
+                Status st;
+                if (!Query(d, m, st)) continue;
+                DeviceObservation o;
+                if (st.soc >= 0) {
+                    o.percent = st.soc;
+                } else if (st.mv > 0) {
+                    o.percent = PercentFromMillivolts(st.mv);
+                } else if (st.link == 0) {
+                    o.asleep = true;  // the dongle answered, the mouse is asleep or off: keep the last value
+                } else {
+                    continue;  // no answer: the UI keeps the last reading dimmed during the grace period
+                }
+                o.identity.source = DeviceSource::Builtin;
+                o.identity.vid = kVid;
+                o.identity.pid = m.pid;
+                o.identity.instance = instance;
+                o.identity.legacyKey = L"finalmouse:" + Hex4(m.pid);
+                o.name = m.name;
+                o.kind = DeviceKind::Mouse;
+                o.via = L"2.4 GHz receiver";
+                o.millivolts = st.mv;
+                o.charging = st.charging == 1;
+                o.graceSec = 1800;
+                ctx.Add(o, instance);
+                emitted = true;
+                break;
             }
-            s.millivolts = st.mv;
-            s.charging = st.charging == 1;
-            s.key = L"finalmouse:" + Hex4(m.pid);
-            s.name = m.name;
-            s.kind = DeviceKind::Mouse;
-            s.via = L"2.4 GHz receiver";
-            s.graceSec = 1800;
-            ctx.Add(s, kVid, m.pid);
-            break;
         }
+        if (emitted) ctx.Claim(kVid, m.pid);  // keep legacy fallbacks from probing this dongle again
     }
 }

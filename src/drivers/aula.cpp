@@ -44,9 +44,28 @@
 
 #include <algorithm>
 #include <cstring>
+#include <cwctype>
 #include <initializer_list>
 
 namespace {
+
+// Identifies the physical receiver a HID collection belongs to, so several collections of one
+// receiver (or two receivers sharing a product id) are handled per physical device. Copied from
+// logitech.cpp; returns "" for a path of another shape, which keeps the old single-group behavior.
+std::wstring PhysicalKey(const HidColl& c) {
+    std::wstring p = c.path;
+    for (auto& ch : p) ch = towlower(ch);
+    size_t a = p.find(L'#');
+    size_t b = a == std::wstring::npos ? a : p.find(L'#', a + 1);
+    size_t e = b == std::wstring::npos ? b : p.find(L'#', b + 1);
+    if (e == std::wstring::npos) return L"";
+    std::wstring hw = p.substr(a + 1, b - a - 1), inst = p.substr(b + 1, e - b - 1);
+    size_t col = hw.find(L"&col");
+    if (col != std::wstring::npos) hw.erase(col, 6);
+    size_t amp = inst.rfind(L'&');
+    if (amp != std::wstring::npos) inst.erase(amp);
+    return hw + L"#" + inst;
+}
 
 struct Receiver {
     USHORT vid, pid;
@@ -307,57 +326,93 @@ void PollAula(PollContext& ctx) {
     for (const auto& rcv : kReceivers) {
         USHORT vid = rcv.vid, pid = rcv.pid;
         if (ctx.IsClaimed(vid, pid)) continue;
-        for (const HidColl* c : ctx.Find(vid, pid, [](const HidColl& c) {
-                 return (c.page() == 0xFF02 || c.page() == 0xFF04) && c.usage() == 0x0002 && c.outLen() >= 20 &&
-                        c.inLen() >= 20;
-             })) {
-            HidDev d;
-            if (!d.Open(*c)) continue;
-            // Only the generic receiver names carry a model code (M HUB asks no other device).
-            std::wstring product = HidProduct(*c);
-            bool generic = product.find(L"2.4G Wireless Receiver") != std::wstring::npos ||
-                           product.find(L"MCHOSE 2.4G Wireless") != std::wstring::npos;
-            const wchar_t* model = generic ? IdentifyModel(d) : nullptr;
-            bool mchose = vid == 0x41E4 || model != nullptr;
-            std::vector<BYTE> r;
-            // Byte 2 alternates 00 / 01 on resends; M HUB sends 01, the AULA references 00.
-            if (!Exchange(d, 0x4A, r, 4000)) continue;
-            int level = r[5];
-            if (level < 1 || level > 100) continue;
-            DeviceStatus s;
-            s.key = L"aula:" + Hex4(vid) + L":" + Hex4(pid);
-            s.name = model ? model : mchose ? L"MCHOSE wireless keyboard" : L"AULA wireless keyboard";
-            s.kind = DeviceKind::Keyboard;
-            s.via = L"2.4 GHz receiver";
-            s.percent = level;
-            s.charging = (r[6] >> 4) == 1;  // high nibble: AULA's 0x10 cable flag, M HUB's chargeStatus
-            // An idle keyboard sometimes misses the 4 s deadline (4 of 15 polls on an F75 that was awake);
-            // keep the last value instead of dropping the keyboard until the next poll.
-            s.graceSec = 1800;
-            ctx.Add(s, vid, pid);
-            break;
+        auto colls = ctx.Find(vid, pid, [](const HidColl& c) {
+            return (c.page() == 0xFF02 || c.page() == 0xFF04) && c.usage() == 0x0002 && c.outLen() >= 20 &&
+                   c.inLen() >= 20;
+        });
+        // One keyboard per receiver, keyed by the physical receiver: two identical receivers are
+        // polled and claimed as separate instances instead of stopping after the first.
+        std::vector<std::wstring> groups;
+        for (const HidColl* c : colls) {
+            std::wstring k = PhysicalKey(*c);
+            if (std::find(groups.begin(), groups.end(), k) == groups.end()) groups.push_back(k);
         }
+        bool any = false;
+        for (const std::wstring& g : groups) {
+            if (!g.empty() && ctx.IsInstanceClaimed(g)) continue;
+            for (const HidColl* c : colls) {
+                if (PhysicalKey(*c) != g) continue;
+                HidDev d;
+                if (!d.Open(*c)) continue;
+                // Only the generic receiver names carry a model code (M HUB asks no other device).
+                std::wstring product = HidProduct(*c);
+                bool generic = product.find(L"2.4G Wireless Receiver") != std::wstring::npos ||
+                               product.find(L"MCHOSE 2.4G Wireless") != std::wstring::npos;
+                const wchar_t* model = generic ? IdentifyModel(d) : nullptr;
+                bool mchose = vid == 0x41E4 || model != nullptr;
+                std::vector<BYTE> r;
+                // Byte 2 alternates 00 / 01 on resends; M HUB sends 01, the AULA references 00.
+                if (!Exchange(d, 0x4A, r, 4000)) continue;
+                int level = r[5];
+                if (level < 1 || level > 100) continue;
+                DeviceObservation o;
+                o.identity.source = DeviceSource::Builtin;
+                o.identity.vid = vid;
+                o.identity.pid = pid;
+                o.identity.legacyKey = L"aula:" + Hex4(vid) + L":" + Hex4(pid);
+                o.identity.instance = g;
+                o.name = model ? model : mchose ? L"MCHOSE wireless keyboard" : L"AULA wireless keyboard";
+                o.kind = DeviceKind::Keyboard;
+                o.via = L"2.4 GHz receiver";
+                o.percent = level;
+                o.charging = (r[6] >> 4) == 1;  // high nibble: AULA's 0x10 cable flag, M HUB's chargeStatus
+                // An idle keyboard sometimes misses the 4 s deadline (4 of 15 polls on an F75 that was awake);
+                // keep the last value instead of dropping the keyboard until the next poll.
+                o.graceSec = 1800;
+                ctx.Add(o, g);
+                any = true;
+                break;  // one keyboard behind one receiver
+            }
+        }
+        if (any) ctx.Claim(vid, pid);
     }
 
     for (auto [vid, pid] : ctx.Products(0x372E)) {
         if (pid != 0x106C) continue;  // HERO 68 Air "8K Wireless Receiver"; other 372E products are unknown
-        for (const HidColl* c : ctx.Find(vid, pid, [](const HidColl& c) {
-                 return c.page() == 0xFF60 && c.usage() == 0x0061 && c.outLen() >= 20 && c.inLen() >= 20;
-             })) {
-            HidDev d;
-            if (!d.Open(*c)) continue;
-            int level = -1;
-            bool charging = false;
-            if (!QueryHeroBattery(d, level, charging)) continue;
-            DeviceStatus s;
-            s.key = L"aula:" + Hex4(vid) + L":" + Hex4(pid);
-            s.name = L"AULA wireless keyboard";
-            s.kind = DeviceKind::Keyboard;
-            s.via = L"2.4 GHz receiver";
-            s.percent = level;
-            s.charging = charging;
-            ctx.Add(s, vid, pid);
-            break;
+        auto colls = ctx.Find(vid, pid, [](const HidColl& c) {
+            return c.page() == 0xFF60 && c.usage() == 0x0061 && c.outLen() >= 20 && c.inLen() >= 20;
+        });
+        std::vector<std::wstring> groups;
+        for (const HidColl* c : colls) {
+            std::wstring k = PhysicalKey(*c);
+            if (std::find(groups.begin(), groups.end(), k) == groups.end()) groups.push_back(k);
         }
+        bool any = false;
+        for (const std::wstring& g : groups) {
+            if (!g.empty() && ctx.IsInstanceClaimed(g)) continue;
+            for (const HidColl* c : colls) {
+                if (PhysicalKey(*c) != g) continue;
+                HidDev d;
+                if (!d.Open(*c)) continue;
+                int level = -1;
+                bool charging = false;
+                if (!QueryHeroBattery(d, level, charging)) continue;
+                DeviceObservation o;
+                o.identity.source = DeviceSource::Builtin;
+                o.identity.vid = vid;
+                o.identity.pid = pid;
+                o.identity.legacyKey = L"aula:" + Hex4(vid) + L":" + Hex4(pid);
+                o.identity.instance = g;
+                o.name = L"AULA wireless keyboard";
+                o.kind = DeviceKind::Keyboard;
+                o.via = L"2.4 GHz receiver";
+                o.percent = level;
+                o.charging = charging;
+                ctx.Add(o, g);
+                any = true;
+                break;
+            }
+        }
+        if (any) ctx.Claim(vid, pid);
     }
 }

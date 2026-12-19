@@ -26,6 +26,7 @@
 #include "drivers.h"
 
 #include <map>
+#include <set>
 
 namespace {
 
@@ -80,12 +81,17 @@ bool QueryLegacy(HidDev& d, BYTE cmd, BYTE& value) {
     return false;
 }
 
-bool PollLegacyCollection(const HidColl& c, const wchar_t* name, DeviceStatus& s) {
-    s.key = L"astro:" + Hex4(c.pid);
-    s.name = name;
-    s.kind = DeviceKind::Headset;
-    s.via = L"USB base station";
-    s.graceSec = 1800;
+bool PollLegacyCollection(const HidColl& c, const wchar_t* name, DeviceObservation& o) {
+    o.identity.source = DeviceSource::Builtin;
+    o.identity.vid = c.vid;
+    o.identity.pid = c.pid;
+    o.identity.legacyKey = L"astro:" + Hex4(c.pid);
+    // No per-unit id in the Gen 3/Gen 4/A20 protocol and the old key is model-level, so these
+    // base stations stay single-instance per product id.
+    o.name = name;
+    o.kind = DeviceKind::Headset;
+    o.via = L"USB base station";
+    o.graceSec = 1800;
 
     HidDev d;
     if (d.Open(c)) {
@@ -93,17 +99,17 @@ bool PollLegacyCollection(const HidColl& c, const wchar_t* name, DeviceStatus& s
         if (!QueryLegacy(d, 0x54, st)) return false;
         bool docked = (st & 0x01) != 0;
         bool linked = (st & 0x02) != 0;
-        s.connected = docked || linked;
-        if (!s.connected) return true;
+        o.connected = docked || linked;
+        if (!o.connected) return true;
 
         BYTE bat = 0;
         if (QueryLegacy(d, 0x7C, bat)) {
             int pct = bat & 0x7F;
             if (pct <= 100) {
-                s.percent = pct;
-                s.charging = (bat & 0x80) != 0 || (docked && pct < 100);
-                if (docked) s.detail = L"docked";
-                g_cache[c.pid] = { s.percent, s.charging, docked };
+                o.percent = pct;
+                o.charging = (bat & 0x80) != 0 || (docked && pct < 100);
+                if (docked) o.detail = L"docked";
+                g_cache[c.pid] = { o.percent, o.charging, docked };
                 return true;
             }
         }
@@ -111,14 +117,14 @@ bool PollLegacyCollection(const HidColl& c, const wchar_t* name, DeviceStatus& s
     }
 
     // Exclusive lock held by Astro Command Center (UWP): keep the headset visible with cached reading.
-    s.connected = true;
+    o.connected = true;
     auto it = g_cache.find(c.pid);
     if (it != g_cache.end() && it->second.percent >= 0) {
-        s.percent = it->second.percent;
-        s.charging = it->second.charging;
-        s.detail = it->second.docked ? L"docked, Astro Command Center" : L"Astro Command Center";
+        o.percent = it->second.percent;
+        o.charging = it->second.charging;
+        o.detail = it->second.docked ? L"docked, Astro Command Center" : L"Astro Command Center";
     } else {
-        s.detail = L"Astro Command Center";
+        o.detail = L"Astro Command Center";
     }
     return true;
 }
@@ -127,10 +133,14 @@ bool PollLegacyCollection(const HidColl& c, const wchar_t* name, DeviceStatus& s
 
 void PollAstro(PollContext& ctx) {
     // 1. ASTRO A50 X (046D:0B0B) and A50 Gen 5 (046D:0B1C)
+    std::set<USHORT> a50xPids;
     for (const auto& c : ctx.colls) {
         if (c.vid != kVidLogitech || (c.pid != 0x0B0B && c.pid != 0x0B1C) ||
-            ctx.IsClaimed(c.vid, c.pid) || c.page() != 0xFF32 || c.usage() != 0x0074 ||
+            c.page() != 0xFF32 || c.usage() != 0x0074 ||
             c.inLen() != 64 || c.outLen() != 64) continue;
+        if (ctx.IsClaimed(c.vid, c.pid) || ctx.IsInstanceClaimed(c)) continue;
+        // One vendor collection per base station: its path is the stable instance hint and was
+        // already part of the legacy key, so two A50 X / Gen 5 base stations are both reported.
         HidDev d;
         if (!d.Open(c)) continue;
         d.Flush();
@@ -154,17 +164,24 @@ void PollAstro(PollContext& ctx) {
                 reply[2] < 6 || (size_t)reply[2] + 3 > reply.size() ||
                 (int)reply[2] + 3 > n || reply[3] != 0 || reply[4] != 0x06 ||
                 (reply[5] != 0 && reply[5] != 0x0C) || reply[6] > 100) continue;
-            DeviceStatus s;
-            s.key = L"astro:" + c.path;
-            s.name = c.pid == 0x0B0B ? L"ASTRO A50 X" : L"ASTRO A50 Gen 5";
-            s.kind = DeviceKind::Headset;
-            s.via = L"USB base station";
-            s.percent = reply[6];
-            s.charging = reply[8] != 0;
-            ctx.Add(s, c.vid, c.pid);
+            DeviceObservation o;
+            o.identity.source = DeviceSource::Builtin;
+            o.identity.vid = c.vid;
+            o.identity.pid = c.pid;
+            o.identity.legacyKey = L"astro:" + c.path;
+            o.identity.instance = c.path;
+            o.name = c.pid == 0x0B0B ? L"ASTRO A50 X" : L"ASTRO A50 Gen 5";
+            o.kind = DeviceKind::Headset;
+            o.via = L"USB base station";
+            o.percent = reply[6];
+            o.charging = reply[8] != 0;
+            ctx.Add(o, c.path);
+            a50xPids.insert(c.pid);
             break;
         }
     }
+    // Keep the generic Logitech fallbacks off the base stations that answered.
+    for (USHORT pid : a50xPids) ctx.Claim(kVidLogitech, pid);
 
     // 2. ASTRO A50 Gen 4 / Gen 3 and A20 Wireless (VID 9886)
     for (const LegacyModel& m : kLegacyModels) {
@@ -175,9 +192,10 @@ void PollAstro(PollContext& ctx) {
                  bool lockedVendorIf = c.page() == 0 && (c.iface == 6 || c.iface == -1);
                  return validPage || lockedVendorIf;
              })) {
-            DeviceStatus s;
-            if (PollLegacyCollection(*c, m.name, s)) {
-                ctx.Add(s, kVidAstro, m.pid);
+            DeviceObservation o;
+            if (PollLegacyCollection(*c, m.name, o)) {
+                ctx.Add(o);
+                ctx.Claim(kVidAstro, m.pid);
                 break;
             }
         }

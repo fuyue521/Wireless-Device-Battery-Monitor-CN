@@ -14,7 +14,6 @@ struct PollContext
 {
     std::vector<HidColl> colls;
     std::set<std::pair<USHORT, USHORT>> claimed;
-    std::set<std::wstring> btContainers; // container ids PollBluetooth already reported
     std::vector<DeviceStatus> out;
     // Additive instance-level API. Legacy drivers keep using `out`, `Add` and `Claim` above.
     std::vector<DeviceObservation> observations;
@@ -26,6 +25,7 @@ struct PollContext
     {
         out.push_back(s);
         if (!out.back().vid) out.back().vid = vid;
+        if (!out.back().pid) out.back().pid = pid;
         Claim(vid, pid);
     }
     bool IsInstanceClaimed(const std::wstring &instance) const

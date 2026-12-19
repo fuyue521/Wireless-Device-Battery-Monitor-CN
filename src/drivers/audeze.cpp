@@ -69,20 +69,26 @@ void PollAudeze(PollContext& ctx) {
         int level = ReadLevel(*colls[0]);
         ULONGLONG now = GetTickCount64();
         if (!firstSeen.count(m.pid)) firstSeen[m.pid] = now;
-        DeviceStatus s;
-        s.key = L"audeze:maxwell";  // dongle and cable are one headset
-        s.name = L"Audeze Maxwell";
-        s.kind = DeviceKind::Headset;
-        s.via = m.cable ? L"USB cable" : L"2.4 GHz dongle";
-        s.graceSec = 300;
+        DeviceObservation o;
+        o.identity.source = DeviceSource::Builtin;
+        o.identity.vid = kVid;
+        o.identity.pid = m.pid;
+        o.identity.legacyKey = L"audeze:maxwell";  // dongle and cable are one headset
+        // The dongle and every cable product id name the same Maxwell and the protocol has no
+        // per-unit id, so the driver stays single-instance for the model.
+        o.name = L"Audeze Maxwell";
+        o.kind = DeviceKind::Headset;
+        o.via = m.cable ? L"USB cable" : L"2.4 GHz dongle";
+        o.graceSec = 300;
         if (level < 0 || (level == 0 && now - firstSeen[m.pid] < 90000)) {
-            s.asleep = true;  // no reading yet (or the power-on 0%): keep the last value
+            o.asleep = true;  // no reading yet (or the power-on 0%): keep the last value
         } else {
-            s.percent = level;
-            s.charging = m.cable;
+            o.percent = level;
+            o.charging = m.cable;
         }
-        ctx.Add(s, kVid, m.pid);
-        for (const Model& o : kModels) ctx.Claim(kVid, o.pid);  // one entry for the headset
+        ctx.Add(o);
+        ctx.Claim(kVid, m.pid);
+        for (const Model& other : kModels) ctx.Claim(kVid, other.pid);  // one entry for the headset
         return;
     }
 }
