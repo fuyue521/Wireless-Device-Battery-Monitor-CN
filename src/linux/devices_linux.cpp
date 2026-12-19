@@ -29,22 +29,24 @@ void PollLinuxDrivers(PollContext& ctx) {
 
 }  // namespace
 
-std::vector<DeviceStatus> PollAllDevices() {
+static std::vector<DeviceObservation> CollectObservations() {
     PollContext ctx;
     ctx.colls = EnumHid();
     PollLinuxDrivers(ctx);
-    return ctx.out;
-}
-
-std::vector<DeviceObservation> PollAllObservations() {
-    PollContext ctx;
-    ctx.colls = EnumHid();
-    PollLinuxDrivers(ctx);
-
     std::vector<DeviceObservation> out = ObservationsFromLegacy(ctx.out);
     out.insert(out.end(), ctx.observations.begin(), ctx.observations.end());
     return out;
 }
+
+std::vector<DeviceStatus> PollAllDevices() {
+    auto result = ReconcileOnce(CollectObservations(), 0);
+    std::vector<DeviceStatus> out;
+    out.reserve(result.snapshots.size());
+    for (const auto& snapshot : result.snapshots) out.push_back(snapshot.status);
+    return out;
+}
+
+std::vector<DeviceObservation> PollAllObservations() { return CollectObservations(); }
 
 std::wstring DumpHidCollections() {
     std::wstring out = L"VID:PID    IF  UsagePg:Usage  In  Out Feat  Product\n";

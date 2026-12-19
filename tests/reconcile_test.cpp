@@ -312,6 +312,7 @@ int main() {
         legacy.millivolts = 3900;
         legacy.graceSec = 600;
         legacy.vid = 0x1234;
+        legacy.pid = 0x5678;
         auto o = ObservationFromLegacy(legacy);
         Expect(o.identity.legacyKey == L"vendor:0001" && o.identity.source == DeviceSource::Unknown,
                "legacy key becomes an opaque compatibility hint");
@@ -319,7 +320,7 @@ int main() {
                    o.percent == legacy.percent && o.detail == legacy.detail && o.levelText == legacy.levelText &&
                    o.charging == legacy.charging && o.asleep == legacy.asleep && o.connected == legacy.connected &&
                    o.millivolts == legacy.millivolts && o.graceSec == legacy.graceSec &&
-                   o.identity.vid == legacy.vid,
+                   o.identity.vid == legacy.vid && o.identity.pid == legacy.pid,
                "transition adapter preserves every display field");
 
         auto second = legacy;
@@ -336,6 +337,85 @@ int main() {
                        result.snapshots[0].status.percent == 55,
                    "later duplicate wins the collapsed row, as in the tray");
         }
+    }
+
+    // Cross-source rules: HeadsetControl and built-in drivers reporting one HID device merge,
+    // a legacy built-in driver outranks HeadsetControl/Bluetooth/generic HID, and Bluetooth keeps
+    // its own live link next to another live link.
+    {
+        auto hsc = Structured(DeviceSource::HeadsetControl, 0x1038, 0x225D, L"", L"", L"Nova Pro Wireless", 50);
+        hsc.identity.legacyKey = L"hsc:1038:225D";
+        auto vendor = Legacy(L"steelseries:225D", L"Nova Pro Wireless", 80);
+        vendor.identity.vid = 0x1038;
+        vendor.identity.pid = 0x225D;
+        Reconciler sameLink;
+        auto r = sameLink.Reconcile({ hsc, vendor }, 1000);
+        Expect(r.snapshots.size() == 1, "legacy built-in driver and HeadsetControl merge to one row");
+        if (r.snapshots.size() == 1) {
+            Expect(r.snapshots[0].identity.key == L"steelseries:225D",
+                   "the built-in driver keeps the merged row identity");
+            Expect(r.snapshots[0].status.percent == 80,
+                   "a legacy built-in driver outranks HeadsetControl");
+        }
+
+        auto legacyOff = Legacy(L"steelseries:225D", L"Nova Pro Wireless", -1);
+        legacyOff.identity.vid = 0x1038;
+        legacyOff.identity.pid = 0x225D;
+        legacyOff.connected = false;
+        auto bt = Structured(DeviceSource::Bluetooth, 0x1038, 0x225D, L"container-bt", L"", L"Nova Pro Wireless", 60);
+        bt.identity.legacyKey = L"bt:container-bt";
+        Reconciler residual;
+        auto stale = residual.Reconcile({ legacyOff, bt }, 1000);
+        Expect(stale.snapshots.size() == 1 && stale.snapshots[0].identity.source == DeviceSource::Bluetooth,
+               "a legacy offline residual is removed when the same headset is online over Bluetooth");
+
+        auto legacyLive = Legacy(L"steelseries:225D", L"Nova Pro Wireless", 80);
+        legacyLive.identity.vid = 0x1038;
+        legacyLive.identity.pid = 0x225D;
+        Reconciler liveLinks;
+        auto both = liveLinks.Reconcile({ legacyLive, bt }, 1000);
+        Expect(both.snapshots.size() == 2,
+               "a legacy live link and a live Bluetooth link both stay visible");
+
+        auto generic = Structured(DeviceSource::GenericHid, 0x1234, 0x5678, L"container-g", L"", L"Generic Headset", 70);
+        generic.identity.legacyKey = L"hid:1234:5678";
+        auto btSame = Structured(DeviceSource::Bluetooth, 0x1234, 0x5678, L"container-g", L"", L"Generic Headset", 65);
+        btSame.identity.legacyKey = L"bt:container-g";
+        Reconciler genericBt;
+        auto g = genericBt.Reconcile({ generic, btSame }, 1000);
+        Expect(g.snapshots.size() == 1 && g.snapshots[0].identity.source == DeviceSource::Bluetooth,
+               "Bluetooth and generic HID on one container merge with Bluetooth winning");
+
+        auto vendorSameLink = Structured(DeviceSource::Builtin, 0x1234, 0x5678, L"container-g", L"", L"Generic Headset", 80);
+        Reconciler suppressed;
+        auto s = suppressed.Reconcile({ btSame, vendorSameLink }, 1000);
+        Expect(s.snapshots.size() == 1 && s.snapshots[0].identity.source == DeviceSource::Builtin,
+               "a built-in driver suppresses the Bluetooth row on the same container");
+
+        auto vendorGeneric = Legacy(L"vendor:generic", L"Generic Headset", 80);
+        vendorGeneric.identity.vid = 0x1234;
+        vendorGeneric.identity.pid = 0x5678;
+        Reconciler covered;
+        auto v = covered.Reconcile({ vendorGeneric, generic }, 1000);
+        Expect(v.snapshots.size() == 1 && v.snapshots[0].identity.key == L"vendor:generic",
+               "a built-in driver covers the generic HID row for the same device");
+
+        auto namedHsc = Structured(DeviceSource::HeadsetControl, 0x3837, 0x1234, L"", L"", L"MCHOSE V9 PRO", 50);
+        auto namedBt = Structured(DeviceSource::Bluetooth, 0x3837, 0x1234, L"container-bt", L"",
+                                  L"MCHOSE V9 Pro Wireless", 70);
+        Reconciler liveLinksNamed;
+        auto twoLive = liveLinksNamed.Reconcile({ namedHsc, namedBt }, 1000);
+        Expect(twoLive.snapshots.size() == 2,
+               "two live links with a product-name qualifier both stay visible");
+
+        auto offlineHsc = namedHsc;
+        offlineHsc.connected = false;
+        offlineHsc.percent = -1;
+        Reconciler staleNamed;
+        staleNamed.Reconcile({ namedHsc }, 1000);
+        auto staleOne = staleNamed.Reconcile({ offlineHsc, namedBt }, 2000);
+        Expect(staleOne.snapshots.size() == 1 && staleOne.snapshots[0].identity.source == DeviceSource::Bluetooth,
+               "stale HeadsetControl residual is removed when Bluetooth reports the same headset online");
     }
 
     if (failures) {

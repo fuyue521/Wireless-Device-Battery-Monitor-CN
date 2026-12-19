@@ -131,13 +131,7 @@ void PollEveryDriver(PollContext& ctx) {
 
 }  // namespace
 
-std::vector<DeviceStatus> PollAllDevices() {
-    PollContext ctx = StartPoll();
-    PollEveryDriver(ctx);
-    return ctx.out;
-}
-
-std::vector<DeviceObservation> PollAllObservations() {
+static std::vector<DeviceObservation> CollectObservations() {
     PollContext ctx = StartPoll();
     PollEveryDriver(ctx);
     // Existing drivers still write DeviceStatus; the transition adapter wraps that output with
@@ -147,6 +141,16 @@ std::vector<DeviceObservation> PollAllObservations() {
     out.insert(out.end(), ctx.observations.begin(), ctx.observations.end());
     return out;
 }
+
+std::vector<DeviceStatus> PollAllDevices() {
+    auto result = ReconcileOnce(CollectObservations(), 0);
+    std::vector<DeviceStatus> out;
+    out.reserve(result.snapshots.size());
+    for (const auto& snapshot : result.snapshots) out.push_back(snapshot.status);
+    return out;
+}
+
+std::vector<DeviceObservation> PollAllObservations() { return CollectObservations(); }
 
 std::wstring DumpHidCollections() {
     std::wstring out = L"VID:PID    IF  UsagePg:Usage  In  Out Feat  Product\n";
