@@ -74,25 +74,36 @@ Battery QueryBattery(HidDev& d) {
 
 void PollAlienware(PollContext& ctx) {
     if (ctx.IsClaimed(kVendor, kAw920hDongle)) return;
+    bool handled = false;
     for (const HidColl* c : ctx.Find(kVendor, kAw920hDongle, IsVendorCollection)) {
+        if (ctx.IsInstanceClaimed(*c)) continue;
         HidDev d;
         if (!d.Open(*c)) continue;
+        handled = true;
         Battery b = QueryBattery(d);
         if (b.percent < 0) {
             // Headset off, out of range, or every query dropped: leave it out (the tray keeps the last
-            // level for graceSec, then removes it) and keep the generic fallbacks off this dongle.
-            ctx.Claim(kVendor, kAw920hDongle);
-            break;
+            // level for graceSec, then removes it) but claim this dongle's collection.
+            ctx.ClaimInstance(*c);
+            continue;
         }
-        DeviceStatus s;
-        s.key = L"alienware:" + Hex4(kAw920hDongle);
-        s.name = L"Alienware AW920H";
-        s.kind = DeviceKind::Headset;
-        s.via = L"2.4 GHz dongle";
-        s.percent = b.percent;
-        s.charging = b.charging;
-        s.graceSec = 180;
-        ctx.Add(s, kVendor, kAw920hDongle);
-        break;
+        // One vendor collection per dongle: its path is the stable instance hint, so two AW920H
+        // dongles are polled and reported independently instead of stopping after the first.
+        DeviceObservation o;
+        o.identity.source = DeviceSource::Builtin;
+        o.identity.vid = kVendor;
+        o.identity.pid = kAw920hDongle;
+        o.identity.legacyKey = L"alienware:" + Hex4(kAw920hDongle);
+        o.identity.instance = c->path;
+        o.name = L"Alienware AW920H";
+        o.kind = DeviceKind::Headset;
+        o.via = L"2.4 GHz dongle";
+        o.percent = b.percent;
+        o.charging = b.charging;
+        o.graceSec = 180;
+        ctx.Add(o, c->path);
     }
+    // Keep the generic fallbacks off every AW920H dongle that was present, even when its headset
+    // did not answer.
+    if (handled) ctx.Claim(kVendor, kAw920hDongle);
 }

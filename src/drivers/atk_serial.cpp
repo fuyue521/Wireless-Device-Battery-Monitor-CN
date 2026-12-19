@@ -29,7 +29,11 @@ constexpr Model kModels[] = {
     { 0x1203, L"ATK N9 Ultra", true },
 };
 
-struct Port { std::wstring name; const Model* model; };
+struct Port {
+    std::wstring name;
+    const Model* model;
+    std::wstring instance;  // USB device instance id of the headset (stable per port)
+};
 
 std::vector<Port> FindPorts() {
     std::vector<Port> out;
@@ -50,7 +54,7 @@ std::vector<Port> FindPorts() {
         wchar_t name[32] = {};
         DWORD sz = sizeof(name) - sizeof(wchar_t), type = 0;
         if (RegQueryValueExW(k, L"PortName", nullptr, &type, (BYTE*)name, &sz) == ERROR_SUCCESS && type == REG_SZ)
-            out.push_back({ name, model });
+            out.push_back({ name, model, inst });
         RegCloseKey(k);
     }
     SetupDiDestroyDeviceInfoList(di);
@@ -116,23 +120,35 @@ private:
 }  // namespace
 
 void PollAtkSerial(PollContext& ctx) {
+    std::set<USHORT> handledPids;
     for (const Port& p : FindPorts()) {
         USHORT pid = p.model->pid;
         if (ctx.IsClaimed(0x373B, pid)) continue;
+        if (ctx.IsInstanceClaimed(p.instance)) continue;
         Serial port(p.name);
         if (!port.ok()) continue;  // in use (ATK app open) or not a working port
         std::vector<BYTE> data;
         if (!port.Command(0x00, 0x04, data)) continue;
-        DeviceStatus s;
-        s.key = L"atk-serial:" + Hex4(pid);
-        s.name = p.model->name;
-        s.kind = DeviceKind::Headset;
-        s.via = p.model->wired ? L"USB cable" : L"2.4 GHz receiver";
-        s.connected = data[1] == 1;
-        if (s.connected && port.Command(0x00, 0x03, data)) {
-            s.percent = Clamp100(data[1] & 0x7F);
-            s.charging = (data[1] & 0x80) != 0;
+        // The USB device instance id is the stable per-headset hint: a second N9 Pro / N9 Ultra
+        // of the same model is polled as its own instance instead of being skipped once the first
+        // one claimed the model.
+        DeviceObservation o;
+        o.identity.source = DeviceSource::Builtin;
+        o.identity.vid = 0x373B;
+        o.identity.pid = pid;
+        o.identity.legacyKey = L"atk-serial:" + Hex4(pid);
+        o.identity.instance = p.instance;
+        o.name = p.model->name;
+        o.kind = DeviceKind::Headset;
+        o.via = p.model->wired ? L"USB cable" : L"2.4 GHz receiver";
+        o.connected = data[1] == 1;
+        if (o.connected && port.Command(0x00, 0x03, data)) {
+            o.percent = Clamp100(data[1] & 0x7F);
+            o.charging = (data[1] & 0x80) != 0;
         }
-        ctx.Add(s, 0x373B, pid);
+        ctx.Add(o, p.instance);
+        handledPids.insert(pid);
     }
+    // Keep the HID drivers off each headset model that answered.
+    for (USHORT pid : handledPids) ctx.Claim(0x373B, pid);
 }

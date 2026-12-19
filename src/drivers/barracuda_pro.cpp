@@ -57,11 +57,16 @@ void PollBarracudaPro(PollContext& ctx) {
     if (colls.empty()) return;
     HidDev d;
     if (!d.Open(*colls[0])) return;
-    DeviceStatus s;
-    s.key = L"barracuda:053A";
-    s.name = L"Razer Barracuda Pro";
-    s.kind = DeviceKind::Headset;
-    s.via = L"2.4 GHz receiver";
+    // One model key and no per-unit id: a receiver may expose several FF00 collections that are
+    // aliases of the same headset, so the driver stays single-instance per product id.
+    DeviceObservation o;
+    o.identity.source = DeviceSource::Builtin;
+    o.identity.vid = kVid;
+    o.identity.pid = kPid;
+    o.identity.legacyKey = L"barracuda:053A";
+    o.name = L"Razer Barracuda Pro";
+    o.kind = DeviceKind::Headset;
+    o.via = L"2.4 GHz receiver";
     bool remote = false;
     for (int attempt = 0; attempt < 3 && !remote; attempt++) {
         Drain(d);
@@ -77,10 +82,11 @@ void PollBarracudaPro(PollContext& ctx) {
         d.Write(Remote(false));
     }
     if (level < 0 || level > 100) {
-        s.connected = false;  // receiver present, headset off or out of range
+        o.connected = false;  // receiver present, headset off or out of range
     } else {
-        s.percent = level;
-        s.charging = charging > 0;
+        o.percent = level;
+        o.charging = charging > 0;
     }
-    ctx.Add(s, kVid, kPid);
+    ctx.Add(o);
+    ctx.Claim(kVid, kPid);
 }

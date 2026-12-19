@@ -115,6 +115,9 @@ using namespace airpods_abi;
 
 enum { kWatcherStopped = 3, kWatcherAborted = 4 };
 
+// Apple's Bluetooth SIG company id: BTHENUM instance ids carry it as "_VID&0001004C".
+constexpr USHORT kAppleVid = 0x004C;
+
 template <class T>
 void Release(T*& p) {
     if (p) p->Release();
@@ -301,6 +304,7 @@ const DEVPROPKEY kIsConnected = { { 0x83DA6326, 0x97A6, 0x4088, { 0x94, 0x53, 0x
 
 struct AppleDevice {
     std::wstring name;
+    std::wstring container;  // Windows device container id: one paired Apple device per container
     UINT16 pid = 0;          // Apple model id, from the "_VID&0001004C_PID&xxxx" service nodes
     bool connected = false;
     bool apple = false;
@@ -325,6 +329,7 @@ std::vector<AppleDevice> PairedAppleAudio() {
         wchar_t g[64];
         StringFromGUID2(container, g, 64);
         AppleDevice& d = byContainer[g];
+        d.container = g;
         std::wstring id = Upper(inst);
         size_t v = id.find(L"_VID&0001004C");
         if (v != std::wstring::npos) {
@@ -412,17 +417,24 @@ void PollAirPods(PollContext& ctx) {
     std::set<UINT16> usedPid;
     for (auto& d : devices) {
         if (d.pid && !d.connected && usedPid.count(d.pid)) continue;
+        if (ctx.IsInstanceClaimed(d.container)) continue;
         Advert a;
         if (!Pick(d, a)) continue;
         if (d.pid) usedPid.insert(d.pid);
-        DeviceStatus s;
-        s.name = d.name.empty() ? L"AirPods" : d.name;
-        s.key = L"airpods:" + Hex4(d.pid) + L":" + s.name;
-        s.kind = DeviceKind::Headset;
+        // Each paired Apple device is its own instance (Windows container id), so two AirPods of
+        // the same model are independently reported and claimed.
+        DeviceObservation o;
+        o.identity.source = DeviceSource::Builtin;
+        o.identity.vid = kAppleVid;
+        o.identity.pid = d.pid;
+        o.identity.container = d.container;
+        o.name = d.name.empty() ? L"AirPods" : d.name;
+        o.identity.legacyKey = L"airpods:" + Hex4(d.pid) + L":" + o.name;
+        o.kind = DeviceKind::Headset;
         if (a.single) {
-            s.percent = a.left;
-            s.charging = a.leftChg;
-            s.via = L"Bluetooth";
+            o.percent = a.left;
+            o.charging = a.leftChg;
+            o.via = L"Bluetooth";
         } else {
             // Prefer the lower discharging bud (the one in use); only show charging when every online bud is charging.
             int disLo = -1, chgLo = -1;
@@ -435,19 +447,19 @@ void PollAirPods(PollContext& ctx) {
                 if (dst < 0 || a.right < dst) dst = a.right;
             }
             if (disLo >= 0) {
-                s.percent = disLo;
-                s.charging = false;
+                o.percent = disLo;
+                o.charging = false;
             } else if (chgLo >= 0) {
-                s.percent = chgLo;
-                s.charging = true;
+                o.percent = chgLo;
+                o.charging = true;
             } else {
-                s.percent = a.box;
-                s.charging = a.boxChg;
+                o.percent = a.box;
+                o.charging = a.boxChg;
             }
-            s.via = L"Bluetooth \x00B7 L " + Pct(a.left) + (a.leftChg ? L"\x26A1" : L"") + L"  R " + Pct(a.right) +
+            o.via = L"Bluetooth \x00B7 L " + Pct(a.left) + (a.leftChg ? L"\x26A1" : L"") + L"  R " + Pct(a.right) +
                     (a.rightChg ? L"\x26A1" : L"") + L"  case " + Pct(a.box) + (a.boxChg ? L"\x26A1" : L"");
         }
-        s.graceSec = d.connected ? 300 : 0;
-        ctx.out.push_back(s);
+        o.graceSec = d.connected ? 300 : 0;
+        ctx.Add(o, d.container);
     }
 }

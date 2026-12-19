@@ -51,46 +51,64 @@ bool ReadBattery(const HidColl& c, int& percent, bool& charging, bool pd87m) {
     }
 }
 
-void PollPd87m(PollContext& ctx) {
-    if (ctx.IsClaimed(kVid, kReceiver)) return;
+// Polls every PD87M receiver; returns true when at least one PD87M observation was emitted.
+bool PollPd87m(PollContext& ctx) {
+    if (ctx.IsClaimed(kVid, kReceiver)) return false;
+    bool handled = false;
     for (const HidColl* c : ctx.Find(kVid, kReceiver, [](const HidColl& c) {
              return c.iface == 1 && c.page() == 0xFF1C && c.usage() == 0x0092 &&
                     c.inLen() == 64 && c.outLen() == 64;
          })) {
         if (_wcsicmp(HidProduct(*c).c_str(), L"PD87M 2.4G") != 0) continue;
-        DeviceStatus s;
-        s.key = L"pd87m:5088";
-        s.name = L"PD87M";
-        s.kind = DeviceKind::Keyboard;
-        s.via = L"2.4 GHz receiver";
-        s.graceSec = 1800;
-        if (!ReadBattery(*c, s.percent, s.charging, true)) s.asleep = true;
-        ctx.Add(s, kVid, kReceiver);
-        return;
+        if (ctx.IsInstanceClaimed(*c)) continue;
+        // One vendor collection per receiver: its path is the stable instance hint, so two PD87M
+        // receivers are reported independently instead of stopping after the first.
+        DeviceObservation o;
+        o.identity.source = DeviceSource::Builtin;
+        o.identity.vid = kVid;
+        o.identity.pid = kReceiver;
+        o.identity.legacyKey = L"pd87m:5088";
+        o.identity.instance = c->path;
+        o.name = L"PD87M";
+        o.kind = DeviceKind::Keyboard;
+        o.via = L"2.4 GHz receiver";
+        o.graceSec = 1800;
+        if (!ReadBattery(*c, o.percent, o.charging, true)) o.asleep = true;
+        ctx.Add(o, c->path);
+        handled = true;
     }
+    return handled;
 }
 
 }  // namespace
 
 void PollAtkKeyboard(PollContext& ctx) {
-    PollPd87m(ctx);
+    bool handledReceiver = PollPd87m(ctx);
     static ULONGLONG lastAsk = 0;
     static int lastPercent = -1;
     static bool lastCharging = false;
+    bool cableHandled = false;
     for (USHORT pid : { kCable, kReceiver }) {  // the cable wins when both are connected
         if (ctx.IsClaimed(kVid, pid)) continue;
+        if (pid == kReceiver && cableHandled) continue;
         bool cable = pid == kCable;
         const wchar_t* product = cable ? L"ATK V75X" : L"ATK V75X 2.4G Dongle";
         for (const HidColl* c : ctx.Find(kVid, pid, [](const HidColl& c) { return c.page() == 0xFF1C && c.usage() == 0x0092; })) {
+            if (ctx.IsInstanceClaimed(*c)) continue;
             std::wstring name = HidProduct(*c);
             while (!name.empty() && name.back() == L' ') name.pop_back();
             if (_wcsicmp(name.c_str(), product) != 0) continue;
-            DeviceStatus s;
-            s.key = L"atk_keyboard:5088";  // one entry for the keyboard on either connection
-            s.name = L"ATK V75X";
-            s.kind = DeviceKind::Keyboard;
-            s.via = cable ? L"USB cable" : L"2.4 GHz receiver";
-            s.graceSec = 1800;
+            // The cable and receiver of one V75X are one logical keyboard (shared key), so this
+            // observation carries no instance hint and stays single-instance across both links.
+            DeviceObservation o;
+            o.identity.source = DeviceSource::Builtin;
+            o.identity.vid = kVid;
+            o.identity.pid = pid;
+            o.identity.legacyKey = L"atk_keyboard:5088";
+            o.name = L"ATK V75X";
+            o.kind = DeviceKind::Keyboard;
+            o.via = cable ? L"USB cable" : L"2.4 GHz receiver";
+            o.graceSec = 1800;
             ULONGLONG now = GetTickCount64();
             bool ask = cable || !lastAsk || now - lastAsk >= kReceiverIntervalMs;
             int percent = -1;
@@ -103,15 +121,19 @@ void PollAtkKeyboard(PollContext& ctx) {
                 }
             }
             if (ask && percent < 0) {
-                s.asleep = true;  // no reply: asleep, off or busy; keep the last value
+                o.asleep = true;  // no reply: asleep, off or busy; keep the last value
             } else {
-                s.percent = ask ? percent : lastPercent;
-                s.charging = ask ? charging : lastCharging;
-                if (s.percent < 0) s.asleep = true;
+                o.percent = ask ? percent : lastPercent;
+                o.charging = ask ? charging : lastCharging;
+                if (o.percent < 0) o.asleep = true;
             }
-            ctx.Add(s, kVid, pid);
-            if (cable) ctx.Claim(kVid, kReceiver);
-            return;
+            ctx.Add(o, c->path);
+            handledReceiver = true;
+            if (cable) cableHandled = true;
+            break;
         }
     }
+    // Keep the generic fallbacks off the receiver model (and the cable) once anything was handled.
+    if (handledReceiver) ctx.Claim(kVid, kReceiver);
+    if (cableHandled) ctx.Claim(kVid, kCable);
 }

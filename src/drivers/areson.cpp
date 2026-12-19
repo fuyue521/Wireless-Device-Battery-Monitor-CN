@@ -16,7 +16,29 @@
 // different scale, and reporting it here would show a wrong percentage.
 #include "drivers.h"
 
+#include <algorithm>
+#include <cwctype>
+
 namespace {
+
+// Identifies the physical receiver a HID collection belongs to, so the command and reply
+// collections of one receiver are paired and two receivers sharing a product id are polled
+// separately. Copied from logitech.cpp; returns "" for a path of another shape, which keeps the
+// old single-group behavior.
+std::wstring PhysicalKey(const HidColl& c) {
+    std::wstring p = c.path;
+    for (auto& ch : p) ch = towlower(ch);
+    size_t a = p.find(L'#');
+    size_t b = a == std::wstring::npos ? a : p.find(L'#', a + 1);
+    size_t e = b == std::wstring::npos ? b : p.find(L'#', b + 1);
+    if (e == std::wstring::npos) return L"";
+    std::wstring hw = p.substr(a + 1, b - a - 1), inst = p.substr(b + 1, e - b - 1);
+    size_t col = hw.find(L"&col");
+    if (col != std::wstring::npos) hw.erase(col, 6);
+    size_t amp = inst.rfind(L'&');
+    if (amp != std::wstring::npos) inst.erase(amp);
+    return hw + L"#" + inst;
+}
 
 // One GetPower exchange. percent is 0..100, or -1 when the mouse never answered.
 struct Power {
@@ -49,7 +71,8 @@ bool QueryPower(HidDev& cmd, HidDev& reply, Power& out) {
 
 // Appends the mouse behind one receiver. Returns false (claiming nothing) when it does not answer,
 // so a sleeping mouse simply keeps its last reading instead of clearing it.
-bool Probe(PollContext& ctx, const HidColl& cmdColl, const HidColl& replyColl, USHORT vid, USHORT pid) {
+bool Probe(PollContext& ctx, const HidColl& cmdColl, const HidColl& replyColl, USHORT vid, USHORT pid,
+           const std::wstring& instance) {
     HidDev cmd;
     if (!cmd.OpenFeatureOnly(cmdColl)) return false;  // zero access is enough for feature reports
     HidDev reply;
@@ -57,15 +80,19 @@ bool Probe(PollContext& ctx, const HidColl& cmdColl, const HidColl& replyColl, U
     Power p;
     if (!QueryPower(cmd, reply, p)) return false;
 
-    DeviceStatus s;
-    s.key = L"areson:" + Hex4(vid) + L":" + Hex4(pid);
-    s.name = L"Redragon wireless mouse";
-    s.kind = DeviceKind::Mouse;
-    s.via = L"2.4 GHz receiver";
-    s.percent = p.percent;
-    s.charging = p.charging;
-    s.graceSec = 1800;  // existing UI keeps the last reading, dimmed, while the mouse sleeps
-    ctx.Add(s, vid, pid);
+    DeviceObservation o;
+    o.identity.source = DeviceSource::Builtin;
+    o.identity.vid = vid;
+    o.identity.pid = pid;
+    o.identity.legacyKey = L"areson:" + Hex4(vid) + L":" + Hex4(pid);
+    o.identity.instance = instance;  // physical receiver the command/reply collections belong to
+    o.name = L"Redragon wireless mouse";
+    o.kind = DeviceKind::Mouse;
+    o.via = L"2.4 GHz receiver";
+    o.percent = p.percent;
+    o.charging = p.charging;
+    o.graceSec = 1800;  // existing UI keeps the last reading, dimmed, while the mouse sleeps
+    ctx.Add(o, instance);
     return true;
 }
 
@@ -74,17 +101,33 @@ bool Probe(PollContext& ctx, const HidColl& cmdColl, const HidColl& replyColl, U
 void PollAreson(PollContext& ctx) {
     for (auto [vid, pid] : ctx.Products(0x25A7)) {
         if (pid != 0xFA07 && pid != 0xFA08) continue;  // FA7B/FA7C report the level on another scale
-        bool done = false;
-        for (const HidColl* c : ctx.Find(vid, pid, [](const HidColl& c) {
-                 return c.iface == 1 && c.page() == 0xFF02 && c.usage() == 0x0002 && c.featLen() >= 17;
-             })) {
-            for (const HidColl* i : ctx.Find(vid, pid, [](const HidColl& c) {
-                     return c.iface == 1 && c.page() == 0xFF01 && c.usage() == 0x0000 && c.inLen() >= 17;
-                 })) {
-                if (Probe(ctx, *c, *i, vid, pid)) done = true;
-                if (done) break;
+        auto cmds = ctx.Find(vid, pid, [](const HidColl& c) {
+            return c.iface == 1 && c.page() == 0xFF02 && c.usage() == 0x0002 && c.featLen() >= 17;
+        });
+        auto replies = ctx.Find(vid, pid, [](const HidColl& c) {
+            return c.iface == 1 && c.page() == 0xFF01 && c.usage() == 0x0000 && c.inLen() >= 17;
+        });
+        // Group the command and reply collections by physical receiver: each receiver's two
+        // collections share a physical key, so two identical receivers no longer cross-pair or
+        // stop after the first one.
+        std::vector<std::wstring> groups;
+        for (const auto* list : { &cmds, &replies })
+            for (const HidColl* c : *list) {
+                std::wstring k = PhysicalKey(*c);
+                if (std::find(groups.begin(), groups.end(), k) == groups.end()) groups.push_back(k);
             }
-            if (done) break;
+        bool any = false;
+        for (const std::wstring& g : groups) {
+            if (!g.empty() && ctx.IsInstanceClaimed(g)) continue;
+            const HidColl* cmd = nullptr;
+            const HidColl* reply = nullptr;
+            for (const HidColl* c : cmds)
+                if (PhysicalKey(*c) == g) { cmd = c; break; }
+            for (const HidColl* c : replies)
+                if (PhysicalKey(*c) == g) { reply = c; break; }
+            if (!cmd || !reply) continue;
+            if (Probe(ctx, *cmd, *reply, vid, pid, g)) any = true;
         }
+        if (any) ctx.Claim(vid, pid);
     }
 }
