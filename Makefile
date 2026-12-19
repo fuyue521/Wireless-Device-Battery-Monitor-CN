@@ -28,117 +28,137 @@ build/app_res.o: res/app.rc res/app.manifest res/app.ico res/app_light.ico build
 clean:
 	rm -rf build WirelessBattery.exe
 
+# ---- Unit tests ---------------------------------------------------------------------------
+# Every runnable test is tests/<name>.cpp plus the optional sources in <name>_SOURCES.
+# TEST_NAMES is checked against tests/*_test.cpp at parse time; linux_hid_test is skipped
+# because it needs the Linux shim in src/linux. Test builds and runs use TEST_JOBS parallel jobs.
+NPROC := $(shell nproc 2>/dev/null || echo 2)
+TEST_JOBS ?= $(NPROC)
+
+TEST_NAMES := \
+    astro_driver_test \
+    steelseries_mouse_test \
+    rapoo_protocol_test \
+    rapoo_driver_test \
+    ninjutso_driver_test \
+    cherry_driver_test \
+    atk_keyboard_driver_test \
+    ninjutso_cable_test \
+    machenike_driver_test \
+    niceboy_driver_test \
+    alienware_driver_test \
+    mchose_modern_driver_test \
+    mchose_glw_driver_test \
+    vaxee_driver_test \
+    finalmouse_driver_test \
+    keychron_driver_test \
+    hyperx_haste_driver_test \
+    galaxy_buds_protocol_test \
+    logitech_g435_0adf_test \
+    xenta_protocol_test \
+    labels_test \
+    brands_test \
+    arbiter_driver_test \
+    dareu_driver_test \
+    semico_driver_test \
+    steelseries_driver_test \
+    kysona_driver_test \
+    pmo_wave75_driver_test \
+    widget_leftend_test \
+    reconcile_test \
+    poll_context_test \
+    akko_driver_test \
+    ajazz_ak992_driver_test \
+    ajazz_aula_receivers_driver_test \
+    aula_driver_test \
+    mchose_a5_driver_test \
+    mchose_v9pro_driver_test \
+    mchose_v9turbo_driver_test \
+    xiberia_driver_test \
+    crociris_driver_test \
+    hecate_mojhon_driver_test \
+    dexp_driver_test \
+    raigor_driver_test \
+    darkrim_driver_test \
+    solakaka_driver_test \
+    scyrox_driver_test \
+    ml903_nearlink_driver_test \
+    pressplay_icarus_driver_test
+
+TEST_FILES := $(patsubst tests/%.cpp,%,$(filter-out tests/linux_hid_test.cpp,$(wildcard tests/*_test.cpp)))
+ifneq ($(sort $(TEST_NAMES)),$(sort $(TEST_FILES)))
+$(error tests/ and Makefile TEST_NAMES disagree: add the missing test to TEST_NAMES and README test count)
+endif
+
+TEST_BINS := $(addprefix build/,$(addsuffix .exe,$(TEST_NAMES)))
+
+astro_driver_test_SOURCES := src/drivers/astro.cpp
+steelseries_mouse_test_SOURCES := src/drivers/steelseries.cpp
+rapoo_driver_test_SOURCES := src/drivers/rapoo.cpp
+ninjutso_driver_test_SOURCES := src/drivers/ninjutso.cpp
+cherry_driver_test_SOURCES := src/drivers/cherry.cpp
+atk_keyboard_driver_test_SOURCES := src/drivers/atk_keyboard.cpp
+ninjutso_cable_test_SOURCES := src/drivers/ninjutso.cpp
+machenike_driver_test_SOURCES := src/drivers/machenike.cpp
+niceboy_driver_test_SOURCES := src/drivers/niceboy.cpp
+alienware_driver_test_SOURCES := src/drivers/alienware.cpp
+mchose_modern_driver_test_SOURCES := src/drivers/mchose_modern.cpp
+mchose_glw_driver_test_SOURCES := src/drivers/mchose_glw.cpp
+vaxee_driver_test_SOURCES := src/drivers/vaxee.cpp
+finalmouse_driver_test_SOURCES := src/drivers/finalmouse.cpp
+keychron_driver_test_SOURCES := src/drivers/keychron.cpp
+hyperx_haste_driver_test_SOURCES := src/drivers/hyperx.cpp
+xenta_protocol_test_SOURCES := src/drivers/xenta_protocol.cpp
+labels_test_SOURCES := src/labels.cpp
+brands_test_SOURCES := src/brands.cpp
+arbiter_driver_test_SOURCES := src/drivers/arbiter.cpp src/drivers/lamzu.cpp
+dareu_driver_test_SOURCES := src/drivers/dareu.cpp
+semico_driver_test_SOURCES := src/drivers/semico.cpp
+steelseries_driver_test_SOURCES := src/drivers/steelseries.cpp
+kysona_driver_test_SOURCES := src/drivers/kysona.cpp
+pmo_wave75_driver_test_SOURCES := src/drivers/pmo_wave75.cpp
+widget_leftend_test_SOURCES := src/widget_leftend.cpp
+reconcile_test_SOURCES := src/identity.cpp src/reconcile.cpp
+akko_driver_test_SOURCES := src/drivers/akko.cpp
+ajazz_ak992_driver_test_SOURCES := src/drivers/ajazz_ak992.cpp
+ajazz_aula_receivers_driver_test_SOURCES := src/drivers/ajazz_aula_receivers.cpp
+aula_driver_test_SOURCES := src/drivers/aula_headset.cpp src/drivers/aula_mouse.cpp
+mchose_a5_driver_test_SOURCES := src/drivers/mchose_a5.cpp
+mchose_v9pro_driver_test_SOURCES := src/drivers/mchose_v9pro.cpp
+mchose_v9turbo_driver_test_SOURCES := src/drivers/mchose_v9turbo.cpp
+xiberia_driver_test_SOURCES := src/drivers/xiberia.cpp
+crociris_driver_test_SOURCES := src/drivers/crociris.cpp
+hecate_mojhon_driver_test_SOURCES := src/drivers/hecate_mojhon.cpp
+dexp_driver_test_SOURCES := src/drivers/dexp.cpp
+raigor_driver_test_SOURCES := src/drivers/raigor.cpp
+darkrim_driver_test_SOURCES := src/drivers/darkrim.cpp
+solakaka_driver_test_SOURCES := src/drivers/solakaka.cpp
+scyrox_driver_test_SOURCES := src/drivers/scyrox.cpp
+ml903_nearlink_driver_test_SOURCES := src/drivers/ml903_nearlink.cpp
+pressplay_icarus_driver_test_SOURCES := src/drivers/pressplay_icarus.cpp
+
+# Tests that do not need the Win32 CXXFLAGS keep their original standalone flags.
+rapoo_protocol_test_CXXFLAGS := -std=c++17 -O2 -Wall
+galaxy_buds_protocol_test_CXXFLAGS := -std=c++17 -O2 -Wall
+logitech_g435_0adf_test_CXXFLAGS := -std=c++17 -O2 -Wall
+xenta_protocol_test_CXXFLAGS := -std=c++17 -O2 -Wall
+labels_test_CXXFLAGS := -std=c++17 -O2 -Wall
+widget_leftend_test_CXXFLAGS := -std=c++17 -O2 -Wall
+$(foreach t,$(TEST_NAMES),$(eval $(t)_CXXFLAGS ?= $(CXXFLAGS)))
+
+define TEST_RULE
+build/$(1).exe: tests/$(1).cpp $$($(1)_SOURCES)
+	$$(CXX) $$($(1)_CXXFLAGS) -Isrc $$^ -o $$@
+endef
+$(foreach t,$(TEST_NAMES),$(eval $(call TEST_RULE,$(t))))
+
+test-build: $(TEST_BINS)
+
 test:
 	@mkdir -p build
-	@rm -f build/*_test.exe
-	$(CXX) $(CXXFLAGS) tests/astro_driver_test.cpp src/drivers/astro.cpp -o build/astro_driver_test.exe
-	./build/astro_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/steelseries_mouse_test.cpp src/drivers/steelseries.cpp -o build/steelseries_mouse_test.exe
-	./build/steelseries_mouse_test.exe
-	$(CXX) -std=c++17 -O2 -Wall tests/rapoo_protocol_test.cpp -o build/rapoo_protocol_test.exe
-	./build/rapoo_protocol_test.exe
-	$(CXX) $(CXXFLAGS) tests/rapoo_driver_test.cpp src/drivers/rapoo.cpp -o build/rapoo_driver_test.exe
-	./build/rapoo_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/ninjutso_driver_test.cpp src/drivers/ninjutso.cpp -o build/ninjutso_driver_test.exe
-	./build/ninjutso_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/cherry_driver_test.cpp src/drivers/cherry.cpp -o build/cherry_driver_test.exe
-	./build/cherry_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/atk_keyboard_driver_test.cpp src/drivers/atk_keyboard.cpp -o build/atk_keyboard_driver_test.exe
-	./build/atk_keyboard_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/ninjutso_cable_test.cpp src/drivers/ninjutso.cpp -o build/ninjutso_cable_test.exe
-	./build/ninjutso_cable_test.exe
-	$(CXX) $(CXXFLAGS) tests/machenike_driver_test.cpp src/drivers/machenike.cpp -o build/machenike_driver_test.exe
-	./build/machenike_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/niceboy_driver_test.cpp src/drivers/niceboy.cpp -o build/niceboy_driver_test.exe
-	./build/niceboy_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/alienware_driver_test.cpp src/drivers/alienware.cpp -o build/alienware_driver_test.exe
-	./build/alienware_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/mchose_modern_driver_test.cpp src/drivers/mchose_modern.cpp -o build/mchose_modern_driver_test.exe
-	./build/mchose_modern_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/mchose_glw_driver_test.cpp src/drivers/mchose_glw.cpp -o build/mchose_glw_driver_test.exe
-	./build/mchose_glw_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/vaxee_driver_test.cpp src/drivers/vaxee.cpp -o build/vaxee_driver_test.exe
-	./build/vaxee_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/finalmouse_driver_test.cpp src/drivers/finalmouse.cpp -o build/finalmouse_driver_test.exe
-	./build/finalmouse_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/keychron_driver_test.cpp src/drivers/keychron.cpp -o build/keychron_driver_test.exe
-	./build/keychron_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/hyperx_haste_driver_test.cpp src/drivers/hyperx.cpp -o build/hyperx_haste_driver_test.exe
-	./build/hyperx_haste_driver_test.exe
-	$(CXX) -std=c++17 -O2 -Wall tests/galaxy_buds_protocol_test.cpp -o build/galaxy_buds_protocol_test.exe
-	./build/galaxy_buds_protocol_test.exe
-	$(CXX) -std=c++17 -O2 -Wall tests/logitech_g435_0adf_test.cpp -o build/logitech_g435_0adf_test.exe
-	./build/logitech_g435_0adf_test.exe
-	$(CXX) -std=c++17 -O2 -Wall -Isrc tests/xenta_protocol_test.cpp src/drivers/xenta_protocol.cpp -o build/xenta_protocol_test.exe
-	./build/xenta_protocol_test.exe
-	$(CXX) -std=c++17 -O2 -Wall tests/labels_test.cpp src/labels.cpp -o build/labels_test.exe
-	./build/labels_test.exe
-	$(CXX) $(CXXFLAGS) tests/brands_test.cpp src/brands.cpp -o build/brands_test.exe
-	./build/brands_test.exe
-	$(CXX) $(CXXFLAGS) tests/arbiter_driver_test.cpp src/drivers/arbiter.cpp src/drivers/lamzu.cpp -o build/arbiter_driver_test.exe
-	./build/arbiter_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/dareu_driver_test.cpp src/drivers/dareu.cpp -o build/dareu_driver_test.exe
-	./build/dareu_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/semico_driver_test.cpp src/drivers/semico.cpp -o build/semico_driver_test.exe
-	./build/semico_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/steelseries_driver_test.cpp src/drivers/steelseries.cpp -o build/steelseries_driver_test.exe
-	./build/steelseries_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/kysona_driver_test.cpp src/drivers/kysona.cpp -o build/kysona_driver_test.exe
-	./build/kysona_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/pmo_wave75_driver_test.cpp src/drivers/pmo_wave75.cpp -o build/pmo_wave75_driver_test.exe
-	./build/pmo_wave75_driver_test.exe
-	$(CXX) -std=c++17 -O2 -Wall tests/widget_leftend_test.cpp src/widget_leftend.cpp -o build/widget_leftend_test.exe
-	./build/widget_leftend_test.exe
-	$(CXX) $(CXXFLAGS) tests/reconcile_test.cpp src/identity.cpp src/reconcile.cpp -o build/reconcile_test.exe
-	./build/reconcile_test.exe
-	$(CXX) $(CXXFLAGS) tests/poll_context_test.cpp -o build/poll_context_test.exe
-	./build/poll_context_test.exe
-	$(CXX) $(CXXFLAGS) tests/akko_driver_test.cpp src/drivers/akko.cpp -o build/akko_driver_test.exe
-	./build/akko_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/ajazz_ak992_driver_test.cpp src/drivers/ajazz_ak992.cpp -o build/ajazz_ak992_driver_test.exe
-	./build/ajazz_ak992_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/ajazz_aula_receivers_driver_test.cpp src/drivers/ajazz_aula_receivers.cpp -o build/ajazz_aula_receivers_driver_test.exe
-	./build/ajazz_aula_receivers_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/aula_driver_test.cpp src/drivers/aula_headset.cpp src/drivers/aula_mouse.cpp -o build/aula_driver_test.exe
-	./build/aula_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/mchose_a5_driver_test.cpp src/drivers/mchose_a5.cpp -o build/mchose_a5_driver_test.exe
-	./build/mchose_a5_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/mchose_v9pro_driver_test.cpp src/drivers/mchose_v9pro.cpp -o build/mchose_v9pro_driver_test.exe
-	./build/mchose_v9pro_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/mchose_v9turbo_driver_test.cpp src/drivers/mchose_v9turbo.cpp -o build/mchose_v9turbo_driver_test.exe
-	./build/mchose_v9turbo_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/xiberia_driver_test.cpp src/drivers/xiberia.cpp -o build/xiberia_driver_test.exe
-	./build/xiberia_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/crociris_driver_test.cpp src/drivers/crociris.cpp -o build/crociris_driver_test.exe
-	./build/crociris_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/hecate_mojhon_driver_test.cpp src/drivers/hecate_mojhon.cpp -o build/hecate_mojhon_driver_test.exe
-	./build/hecate_mojhon_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/dexp_driver_test.cpp src/drivers/dexp.cpp -o build/dexp_driver_test.exe
-	./build/dexp_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/raigor_driver_test.cpp src/drivers/raigor.cpp -o build/raigor_driver_test.exe
-	./build/raigor_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/darkrim_driver_test.cpp src/drivers/darkrim.cpp -o build/darkrim_driver_test.exe
-	./build/darkrim_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/solakaka_driver_test.cpp src/drivers/solakaka.cpp -o build/solakaka_driver_test.exe
-	./build/solakaka_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/scyrox_driver_test.cpp src/drivers/scyrox.cpp -o build/scyrox_driver_test.exe
-	./build/scyrox_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/ml903_nearlink_driver_test.cpp src/drivers/ml903_nearlink.cpp -o build/ml903_nearlink_driver_test.exe
-	./build/ml903_nearlink_driver_test.exe
-	$(CXX) $(CXXFLAGS) tests/pressplay_icarus_driver_test.cpp src/drivers/pressplay_icarus.cpp -o build/pressplay_icarus_driver_test.exe
-	./build/pressplay_icarus_driver_test.exe
-	@# tests/ is the source of truth: the runs above start from an empty build/*_test.exe, so any test
-	@# file without a line in this recipe is caught here instead of silently never running. linux_hid
-	@# is skipped because it needs the Linux shim in src/linux, which this toolchain does not build.
-	@built=$$(cd build && ls *_test.exe 2>/dev/null | sed 's/\.exe$$//' | sort | tr '\n' ' '); \
-	 want=$$(ls tests/*_test.cpp | sed 's|^tests/||; s|\.cpp$$||' | grep -v '^linux_hid_test$$' | sort | tr '\n' ' '); \
-	 if [ "$$built" != "$$want" ]; then \
-	   echo "test: tests/ and this recipe disagree" >&2; \
-	   echo "  ran:   $$built" >&2; \
-	   echo "  files: $$want" >&2; \
-	   echo "  add the missing test to the 'test' target (and to README's test count)" >&2; \
-	   exit 1; \
-	 fi; \
-	 echo "test: $$(echo $$built | wc -w) tests passed"
+	@rm -f build/*_test.exe build/*_test.exe.log
+	@$(MAKE) --no-print-directory -j$(TEST_JOBS) test-build
+	@printf '%s\n' $(TEST_BINS) | xargs -P $(TEST_JOBS) -n 1 sh -c 'log="$$1.log"; if "$$1" >"$$log" 2>&1; then rm -f "$$log"; echo "PASS $$(basename "$$1" .exe)"; else echo "FAIL $$(basename "$$1" .exe)"; cat "$$log"; exit 1; fi' sh
+	@echo "test: $(words $(TEST_NAMES)) tests passed"
 
-.PHONY: clean test
+.PHONY: clean test test-build
