@@ -38,30 +38,41 @@ bool QueryStatus(HidDev& d, std::vector<BYTE>& r) {
 }  // namespace
 
 void PollCoolerMaster(PollContext& ctx) {
+    std::vector<DeviceObservation> found;
+    std::set<std::pair<USHORT, USHORT>> handled;
     for (auto [vid, pid] : ctx.Products(0x2516)) {  // sorted: the cable ids come before the dongle
         if (pid != kDongle && pid != kMM712Cable && pid != kMM731Cable) continue;
         for (const HidColl* c : ctx.Find(vid, pid, [](const HidColl& c) { return c.iface == 3 && c.page() == 0xFF0A; })) {
             HidDev d;
             std::vector<BYTE> r;
             if (!d.Open(*c) || !QueryStatus(d, r)) continue;
-            DeviceStatus s;
-            s.key = L"coolermaster:" + Hex4(pid);
-            s.name = ModelName(pid, r[2]);
-            s.kind = DeviceKind::Mouse;
-            s.via = r[12] == 0 ? L"USB cable" : L"2.4 GHz receiver";
-            if (r[10] >= 1 && r[10] <= 100) s.percent = r[10];
-            s.charging = r[11] != 0;
-            s.graceSec = 1800;
+            // The cable and dongle of one mouse use different product ids (cable 0169/0167,
+            // dongle 01B7) and report the same model name; the status reply has no per-unit id,
+            // so identical mice cannot be paired and this stays a single logical instance.
+            DeviceObservation o;
+            o.identity.source = DeviceSource::Builtin;
+            o.identity.vid = vid;
+            o.identity.pid = pid;
+            o.identity.legacyKey = L"coolermaster:" + Hex4(pid);
+            o.name = ModelName(pid, r[2]);
+            o.kind = DeviceKind::Mouse;
+            o.via = r[12] == 0 ? L"USB cable" : L"2.4 GHz receiver";
+            if (r[10] >= 1 && r[10] <= 100) o.percent = r[10];
+            o.charging = r[11] != 0;
+            o.graceSec = 1800;
+            handled.insert({ vid, pid });
             // With the cable and the dongle both plugged in the mouse shows up twice; keep one.
             bool dup = false;
-            for (auto& o : ctx.out) {
-                if (o.name != s.name) continue;
+            for (auto& prev : found) {
+                if (prev.name != o.name) continue;
                 dup = true;
-                o.charging |= s.charging;
+                prev.charging |= o.charging;
             }
-            if (dup) ctx.Claim(vid, pid);
-            else ctx.Add(s, vid, pid);
+            if (!dup) found.push_back(o);
             break;
         }
     }
+    for (const auto& o : found) ctx.Add(o);
+    // Claim every product id that answered, including the dongle row that was merged away.
+    for (auto [vid, pid] : handled) ctx.Claim(vid, pid);
 }

@@ -90,27 +90,33 @@ void PollArbiter(PollContext& ctx) {
             bool charging = false;
             Reply rep = Query(d, pct, charging);
             if (rep == Reply::None) continue;
-            DeviceStatus s;
+            DeviceObservation o;
             // Share one key between cable and receiver so plugging in the cable updates the existing
             // entry in place instead of leaving the receiver entry dimmed for graceSec.
             USHORT keyPid = m.receiverPid ? m.receiverPid : m.pid;
-            s.key = L"arbiter:" + Hex4(kVid) + L":" + Hex4(keyPid);
-            s.name = m.name;
-            s.kind = DeviceKind::Mouse;
-            s.via = m.receiver ? L"2.4 GHz receiver" : L"USB cable";
+            o.identity.source = DeviceSource::Builtin;
+            o.identity.vid = kVid;
+            o.identity.pid = m.pid;
+            o.identity.legacyKey = L"arbiter:" + Hex4(kVid) + L":" + Hex4(keyPid);
+            // The protocol reply carries no per-unit id, and the cable and receiver of one model are
+            // deliberately one logical mouse (shared key, cable wins): stay single-instance per model.
+            o.name = m.name;
+            o.kind = DeviceKind::Mouse;
+            o.via = m.receiver ? L"2.4 GHz receiver" : L"USB cable";
             if (m.receiver || !ctx.Find(kVid, m.receiverPid, [](const HidColl& col) {
                     return col.page() == 0xFFFF && col.featLen() == 65;
                 }).empty()) {
-                s.graceSec = 1800;
+                o.graceSec = 1800;
             }
             if (rep == Reply::Asleep) {
-                s.asleep = true;
+                o.asleep = true;
             } else {
-                s.connected = pct > 0 || !m.receiver;  // 0 from a dongle = mouse off or out of range
-                if (s.connected) s.percent = pct;
-                s.charging = charging;
+                o.connected = pct > 0 || !m.receiver;  // 0 from a dongle = mouse off or out of range
+                if (o.connected) o.percent = pct;
+                o.charging = charging;
             }
-            ctx.Add(s, kVid, m.pid);
+            ctx.Add(o);
+            ctx.Claim(kVid, m.pid);
             if (m.receiverPid) ctx.Claim(kVid, m.receiverPid);
             handled = true;
             break;

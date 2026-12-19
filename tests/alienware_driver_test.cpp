@@ -23,6 +23,7 @@ int answerOnSend = 1;  // the dongle drops queries before this one: they are onl
 std::vector<BYTE> lastSend;
 std::vector<BYTE> interruptReply;  // what SetOutputAndRead returns (empty = read timed out)
 std::vector<std::vector<BYTE>> replies;
+std::vector<std::vector<BYTE>> replies2;  // replies for the second dongle ("dongle-col03") in the multi-instance test
 const char* current = "";
 
 void Check(bool result, const char* expression, int line) {
@@ -41,12 +42,12 @@ std::vector<BYTE> Battery(BYTE pct, BYTE charging = 0, BYTE critical = 0, int cr
     return r;
 }
 
-HidColl Collection() {
+HidColl Collection(const wchar_t* path = L"dongle-col02") {
     HidColl c;
     c.vid = 0x413C;
     c.pid = 0xA515;
     c.iface = 5;
-    c.path = L"dongle-col02";
+    c.path = path;
     c.caps.UsagePage = 0xFF13;
     c.caps.Usage = 0x0001;
     c.caps.InputReportByteLength = c.caps.OutputReportByteLength = 62;
@@ -72,6 +73,7 @@ PollContext Context() {
     lastSend.clear();
     interruptReply.clear();
     replies.clear();
+    replies2.clear();
     PollContext ctx;
     ctx.colls = { ConsumerCollection(), Collection() };
     return ctx;
@@ -81,12 +83,15 @@ void Level(std::vector<std::vector<BYTE>> r, int percent, bool charging = false)
     auto ctx = Context();
     replies = r;
     PollAlienware(ctx);
-    CHECK(ctx.out.size() == 1 && ctx.IsClaimed(0x413C, 0xA515));
+    CHECK(ctx.observations.size() == 1 && ctx.IsClaimed(0x413C, 0xA515));
     CHECK(opens == 1 && sends == 1 && inputReads == (int)r.size());
-    if (ctx.out.size() == 1) {
-        const auto& s = ctx.out[0];
-        if (s.percent != percent || s.charging != charging) std::printf("  got %d%% charging=%d\n", s.percent, (int)s.charging);
-        CHECK(s.percent == percent && s.charging == charging && s.connected);
+    if (ctx.observations.size() == 1) {
+        const auto& o = ctx.observations[0];
+        if (o.percent != percent || o.charging != charging) std::printf("  got %d%% charging=%d\n", o.percent, (int)o.charging);
+        CHECK(o.percent == percent && o.charging == charging && o.connected);
+        CHECK(o.identity.source == DeviceSource::Builtin && o.identity.vid == 0x413C && o.identity.pid == 0xA515);
+        CHECK(o.identity.legacyKey == L"alienware:A515" && o.identity.instance == L"dongle-col02");
+        CHECK(o.graceSec == 180);
     }
 }
 }  // namespace
@@ -94,7 +99,7 @@ void Level(std::vector<std::vector<BYTE>> r, int percent, bool charging = false)
 bool HidDev::Open(const HidColl& c) {
     ++opens;
     c_ = c;
-    CHECK(c.path == L"dongle-col02");  // never the consumer-control collection
+    CHECK(c.path == L"dongle-col02" || c.path == L"dongle-col03");  // never the consumer-control collection
     return openOk;
 }
 void HidDev::Close() {}
@@ -110,9 +115,10 @@ bool HidDev::GetInputReport(BYTE reportId, std::vector<BYTE>& out) {
     ++inputReads;
     CHECK(reportId == 0x07);
     if (!getOk) return false;
-    if (replies.empty() || sends < answerOnSend) { out = kBusy; return true; }  // the dongle keeps answering "busy"
-    out = replies.front();
-    if (!repeatReply) replies.erase(replies.begin());
+    auto& queue = c_.path == L"dongle-col03" ? replies2 : replies;
+    if (queue.empty() || sends < answerOnSend) { out = kBusy; return true; }  // the dongle keeps answering "busy"
+    out = queue.front();
+    if (!repeatReply) queue.erase(queue.begin());
     return true;
 }
 std::wstring Hex4(USHORT v) {
@@ -130,20 +136,24 @@ int main() {
         auto ctx = Context();
         replies = { kBusy, kBusy, kCaptured };
         PollAlienware(ctx);
-        CHECK(ctx.out.size() == 1 && sends == 1 && inputReads == 3);
+        CHECK(ctx.observations.size() == 1 && sends == 1 && inputReads == 3);
         auto expected = Report({ 0x06, 0xC0, 0x0A });  // Command Center's read-only battery query
         CHECK(lastSend == expected);
-        if (ctx.out.size() == 1) {
-            const auto& s = ctx.out[0];
-            CHECK(s.percent == 95 && s.connected && !s.charging && !s.asleep);
-            CHECK(s.key == L"alienware:A515");
-            CHECK(s.name == L"Alienware AW920H");
-            CHECK(s.kind == DeviceKind::Headset);
-            CHECK(s.via == L"2.4 GHz dongle");
+        if (ctx.observations.size() == 1) {
+            const auto& o = ctx.observations[0];
+            CHECK(o.percent == 95 && o.connected && !o.charging && !o.asleep);
+            CHECK(o.identity.source == DeviceSource::Builtin);
+            CHECK(o.identity.vid == 0x413C && o.identity.pid == 0xA515);
+            CHECK(o.identity.legacyKey == L"alienware:A515");
+            CHECK(o.identity.instance == L"dongle-col02" && o.identity.container.empty());
+            CHECK(o.name == L"Alienware AW920H");
+            CHECK(o.kind == DeviceKind::Headset);
+            CHECK(o.via == L"2.4 GHz dongle");
+            CHECK(o.graceSec == 180);
         }
         auto before = opens;
         PollAlienware(ctx);  // already claimed: no second query
-        CHECK(opens == before && ctx.out.size() == 1);
+        CHECK(opens == before && ctx.observations.size() == 1);
     }
     current = "second captured frame";
     Level({ kBusy, kCaptured2 }, 95);
@@ -169,13 +179,13 @@ int main() {
         auto ctx = Context();
         interruptReply = kCaptured;
         PollAlienware(ctx);
-        CHECK(ctx.out.size() == 1 && inputReads == 0);
-        if (ctx.out.size() == 1) CHECK(ctx.out[0].percent == 95);
+        CHECK(ctx.observations.size() == 1 && inputReads == 0);
+        if (ctx.observations.size() == 1) CHECK(ctx.observations[0].percent == 95);
         ctx = Context();
         interruptReply = kBusy;  // not an answer: fall back to polling
         replies = { kCaptured };
         PollAlienware(ctx);
-        CHECK(ctx.out.size() == 1 && inputReads == 1);
+        CHECK(ctx.observations.size() == 1 && inputReads == 1);
     }
 
     current = "malformed replies skipped before a valid one";
@@ -189,8 +199,8 @@ int main() {
         auto ctx = Context();
         replies = { badChecksum, wrongId, wrongCmd, longLen, shortLen, Battery(101), std::vector<BYTE>(5), Battery(42) };
         PollAlienware(ctx);
-        CHECK(ctx.out.size() == 1 && inputReads == 8);
-        if (ctx.out.size() == 1) CHECK(ctx.out[0].percent == 42);
+        CHECK(ctx.observations.size() == 1 && inputReads == 8);
+        if (ctx.observations.size() == 1) CHECK(ctx.observations[0].percent == 42);
     }
 
     current = "dropped query: resent, answered on the second or third try";
@@ -201,8 +211,8 @@ int main() {
         auto start = GetTickCount64();
         PollAlienware(ctx);
         CHECK(GetTickCount64() - start < 800);
-        CHECK(ctx.out.size() == 1 && sends == answeredBy);
-        if (ctx.out.size() == 1) CHECK(ctx.out[0].percent == 95 && ctx.out[0].connected);
+        CHECK(ctx.observations.size() == 1 && sends == answeredBy);
+        if (ctx.observations.size() == 1) CHECK(ctx.observations[0].percent == 95 && ctx.observations[0].connected);
     }
 
     current = "headset off: three tries, then left out (tray grace keeps the last level) but claimed";
@@ -212,7 +222,7 @@ int main() {
         auto start = GetTickCount64();
         PollAlienware(ctx);
         CHECK(GetTickCount64() - start < 800);
-        CHECK(ctx.out.empty() && ctx.IsClaimed(0x413C, 0xA515) && sends == 3);
+        CHECK(ctx.observations.empty() && ctx.IsClaimed(0x413C, 0xA515) && sends == 3);
     }
     current = "endless malformed replies also bounded";
     {
@@ -224,14 +234,14 @@ int main() {
         auto start = GetTickCount64();
         PollAlienware(ctx);
         CHECK(GetTickCount64() - start < 800);
-        CHECK(ctx.out.empty() && ctx.IsClaimed(0x413C, 0xA515));
+        CHECK(ctx.observations.empty() && ctx.IsClaimed(0x413C, 0xA515));
     }
     current = "the graced entry keeps its identity once the headset answers again";
     {
         auto ctx = Context();
         replies = { kCaptured };
         PollAlienware(ctx);
-        CHECK(ctx.out.size() == 1 && ctx.out[0].graceSec >= 60);
+        CHECK(ctx.observations.size() == 1 && ctx.observations[0].graceSec == 180);
     }
 
     current = "strict matching: no I/O to other devices or collections";
@@ -249,13 +259,14 @@ int main() {
         }
         replies = { kCaptured };
         PollAlienware(ctx);
-        CHECK(ctx.out.empty() && ctx.claimed.empty() && opens == 0 && sends == 0);
+        CHECK(ctx.observations.empty() && ctx.claimed.empty() && ctx.claimedInstances.empty() && opens == 0 &&
+              sends == 0);
     }
     {
         auto ctx = Context();
         ctx.Claim(0x413C, 0xA515);
         PollAlienware(ctx);
-        CHECK(ctx.out.empty() && opens == 0);
+        CHECK(ctx.observations.empty() && opens == 0);
     }
 
     current = "open failure: nothing reported or claimed";
@@ -263,9 +274,29 @@ int main() {
         auto ctx = Context();
         openOk = false;
         PollAlienware(ctx);
-        CHECK(ctx.out.empty() && sends == 0 && ctx.claimed.empty());
+        CHECK(ctx.observations.empty() && sends == 0 && ctx.claimed.empty());
+    }
+
+    current = "two AW920H dongles are separate instances and both are polled";
+    {
+        auto ctx = Context();
+        ctx.colls = { Collection(), Collection(L"dongle-col03") };
+        replies = { kCaptured };
+        replies2 = { Battery(42) };
+        PollAlienware(ctx);
+        CHECK(ctx.observations.size() == 2 && sends == 2 && opens == 2);
+        if (ctx.observations.size() == 2) {
+            const auto& a = ctx.observations[0];
+            const auto& b = ctx.observations[1];
+            CHECK(a.identity.instance == L"dongle-col02" && b.identity.instance == L"dongle-col03");
+            CHECK(a.identity.legacyKey == L"alienware:A515" && b.identity.legacyKey == L"alienware:A515");
+            CHECK(a.identity.source == DeviceSource::Builtin && b.identity.source == DeviceSource::Builtin);
+            CHECK(a.percent == 95 && b.percent == 42 && b.connected && b.graceSec == 180);
+        }
+        CHECK(ctx.IsInstanceClaimed(L"dongle-col02") && ctx.IsInstanceClaimed(L"dongle-col03"));
+        CHECK(ctx.IsClaimed(0x413C, 0xA515));
     }
 
     if (failures) { std::printf("Alienware: %d failed checks\n", failures); return 1; }
-    std::puts("Alienware AW920H driver tests passed (captured replies, interrupt path, checksum, charging, critical level, malformed, resend, headset off, strict matching, deadline).");
+    std::puts("Alienware AW920H driver tests passed (captured replies, interrupt path, checksum, charging, critical level, malformed, resend, headset off, strict matching, deadline, multi-instance).");
 }
