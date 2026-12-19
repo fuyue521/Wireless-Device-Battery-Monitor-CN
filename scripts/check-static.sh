@@ -66,6 +66,24 @@ if [ -n "$stale_docs" ]; then
   exit 1
 fi
 
+# Upstream availability is external state with one source (README「上游状态」). The release-note
+# template must link there instead of copying a status that goes stale.
+if ! grep -q '^### 上游状态' README.md; then
+  echo "error: README.md is missing the「上游状态」section" >&2
+  exit 1
+fi
+stale_template=$(grep -nE '失联|无法访问|不可访问|已 404|返回 404|上游仓库已' docs/release-notes/TEMPLATE.md 2>/dev/null || true)
+if [ -n "$stale_template" ]; then
+  echo "error: docs/release-notes/TEMPLATE.md duplicates mutable upstream status;" >&2
+  echo "       link to README.md「上游状态」 instead:" >&2
+  printf '%s\n' "$stale_template" >&2
+  exit 1
+fi
+if ! grep -q 'README.md.*上游状态' docs/release-notes/TEMPLATE.md; then
+  echo "error: docs/release-notes/TEMPLATE.md must link to README.md「上游状态」" >&2
+  exit 1
+fi
+
 # Every makensis invocation pins UTF-8 explicitly; the .nsi must not depend on a BOM.
 makensis_calls=$(
   {

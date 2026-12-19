@@ -28,3 +28,4 @@ Single-context layout: GLOSSARY.md and docs/adr/ at the repo root. See `docs/age
 | External PR safety checks run from the default branch without executing PR code. | `pr-safety.yml` (`workflow_run` after `ci`) |
 | Local agent-only files (`.dsh/`, `.AGENT`, `.claude/`, `CLAUDE.md`) stay untracked and unpublished. | `scripts/check-static.sh` rejects them if tracked |
 | Docs and contributor examples use the current observation API and never reference removed `PollAllDevices()`, `legacy_observations`, or `ctx.Add(DeviceStatus, ...)`. | `scripts/check-static.sh` |
+| Upstream availability is stated only in README「上游状态」; release-note templates link there instead of copying mutable status. | `scripts/check-static.sh` |
