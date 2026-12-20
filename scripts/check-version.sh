@@ -51,6 +51,19 @@ printf '%-42s %s\n' "res/app.rc PRODUCTVERSION" "$rc_prodver"
 printf '%-42s %s\n' "res/app.rc FileVersion string" "$str_filever"
 printf '%-42s %s\n' "res/app.rc ProductVersion string" "$str_prodver"
 
+# Version-line policy (maintainer decision, 2026-12-20): until the maintainer explicitly asks for
+# a new minor release, the project stays on the 1.2.x patch line. Batches of drivers or fixes only
+# move the patch number (1.2.1, 1.2.2, ...), never straight to 1.3.0 / 1.4.0. When a minor bump
+# has been requested, update allowed_line in the same change.
+allowed_line="1.2"
+case "$nsi_app" in
+  "$allowed_line".*) ;;
+  *)
+    echo "error: version $nsi_app is outside the $allowed_line.x patch line; a minor/major bump needs an explicit request from the maintainer (see AGENTS.md)" >&2
+    exit 1
+    ;;
+esac
+
 same() {  # name, value, reference-name, reference
   if [ "$2" != "$4" ]; then
     echo "error: $1 is $2 but $3 is $4" >&2

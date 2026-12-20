@@ -116,7 +116,7 @@ GPLv3 的授权是永久且不可撤销的，上游更新或下线都不影响�
 
 ### 方式一：安装包（推荐）
 
-1. 下载 `Wireless-Device-Battery-Monitor-CN-Setup-1.2.0.exe`（见 Releases）。
+1. 下载 `Wireless-Device-Battery-Monitor-CN-Setup-1.2.1.exe`（见 Releases）。
 2. 双击运行，按中文向导下一步即可；**不需要管理员权限**，默认安装到
    `%LOCALAPPDATA%\Programs\Wireless-Device-Battery-Monitor-CN`。
 3. 安装器可选择"开机自动启动"，装完可直接启动；卸载在"设置 → 应用"里。
@@ -178,7 +178,7 @@ make clean
 ```bat
 :: 1) 先构建出 WirelessBattery.exe
 build.bat
-:: 2) 生成 dist\Wireless-Device-Battery-Monitor-CN-Setup-1.2.0.exe
+:: 2) 生成 dist\Wireless-Device-Battery-Monitor-CN-Setup-1.2.1.exe
 installer\build-installer.cmd
 ```
 
@@ -216,6 +216,8 @@ bash scripts/check-static.sh
    ```
 
 被打上标签的提交如果版本号不一致、发布说明缺失或仍含模板占位符，`release.yml` 会在编译前就停下；打包完成后 `dist/` 里还会多一份 `SHA256SUMS.txt`，可用于核对下载到的安装包。
+
+> 版本号策略：没有维护者明确要求时只递增 `1.2.x` 的补丁位（`1.2.1`、`1.2.2`…），不要自行提升到 `1.3.0`、`1.4.0` 之类的次版本号；`scripts/check-version.sh` 会拦住 `1.2.x` 以外的版本。
 
 ## 目录结构
 
