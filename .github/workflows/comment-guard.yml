@@ -4,8 +4,12 @@ name: comment guard
 # exact same thing" and tells the reporter to paste an obfuscated PowerShell download-and-run
 # one-liner (iex (irm ("s{0}scan.{1}bs" -f "fc","s")) and variants) to "clear the HID descriptor
 # cache". That is malware, not a fix (see issue #586). This workflow deletes such a comment and
-# leaves one warning in the issue. It never touches comments from the owner, members or
-# collaborators, the issue author, or comments that themselves read like a warning.
+# leaves one warning in the issue. Each distinct attacker account also gets a prefilled GitHub
+# Support abuse-report link in that warning for the maintainer: the deleted comment itself is a 404,
+# so the link targets the account, and the maintainer still picks the reason, writes the details
+# and submits the report by hand (the workflow never files a report). It never touches comments
+# from the owner, members or collaborators, the issue author, or comments that themselves read
+# like a warning.
 
 on:
   issue_comment:
@@ -20,12 +24,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Remove a malicious comment and warn the reporter
+      - name: Remove a malicious comment, warn the reporter and leave report links for the maintainer
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 - <<'PY'
-          import json, os, re, sys, urllib.request
+          import html, json, os, re, sys, urllib.parse, urllib.request
 
           api = os.environ.get("GITHUB_API_URL", "https://api.github.com")
           token = os.environ["GH_TOKEN"]
@@ -65,12 +69,71 @@ jobs:
               sys.exit(0)
 
           print("removing malicious comment", comment["id"])
+          attacker = comment.get("user") or {}
+          attacker_login = attacker.get("login") or ""
+          attacker_id = attacker.get("id")
           call("DELETE", f"/repos/{repo}/issues/comments/{comment['id']}")
 
           marker = "<!-- comment-guard -->"
-          comments = call("GET", f"/repos/{repo}/issues/{issue['number']}/comments?per_page=100") or []
-          if any(marker in (c.get("body") or "") for c in comments):
-              sys.exit(0)
-          text = (marker + "\n⚠️ 上面有一条评论已被自动删除：它假装是“遇到同样的问题”，实际是在诱导你在 PowerShell 中下载并运行恶意脚本（`iex (irm ...)` 之类）。**请不要执行**；如果已经执行过，请尽快断网、用另一台设备修改重要账号密码并杀毒。维护者不会在评论里要求你运行这类命令。")
-          call("POST", f"/repos/{repo}/issues/{issue['number']}/comments", {"body": text})
+          reports_marker = "<!-- comment-guard-reports -->"
+
+          def login_ok(name):
+              return isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})", name) is not None
+
+          def report_entry():
+              # A deleted comment has no in-product "Report content" menu any more (its URL is a 404),
+              # so report the account instead. GitHub's own report links take category/report/report_id/
+              # report_type; those query parameters are undocumented and may change, in which case the
+              # link still opens the plain contact form. The reason and details are never prefilled.
+              if not login_ok(attacker_login) or not isinstance(attacker_id, int) or attacker_id <= 0:
+                  return ""
+              report_url = "https://support.github.com/contact/report-abuse?" + urllib.parse.urlencode({
+                  "category": "report-abuse",
+                  "report": attacker_login,
+                  "report_id": attacker_id,
+                  "report_type": "user",
+              })
+              excerpt = re.sub(r"\s+", " ", body).strip()
+              if len(excerpt) > 120:
+                  excerpt = excerpt[:120] + "…"
+              when = html.escape(str(comment.get("created_at") or "unknown"))
+              return (
+                  f"\n<!-- comment-guard-report:{attacker_id} -->\n"
+                  f"- [@{attacker_login}](https://github.com/{attacker_login})（用户 ID `{attacker_id}`）于 {when} "
+                  f"发布的评论 `{comment.get('id')}` 已被删除；正文开头：<code>{html.escape(excerpt)}</code>\n"
+                  f"  - [打开 GitHub 举报表单（已预填该账号）]({report_url})：举报理由和说明仍需你本人选择、填写并提交。\n"
+              )
+
+          def reports_heading(seen):
+              if reports_marker in seen:
+                  return "\n"
+              owner = ((event.get("repository") or {}).get("owner") or {}).get("login") or ""
+              who = f" @{owner}" if login_ok(owner) else ""
+              return ("\n\n" + reports_marker + "\n---\n**给维护者" + who + " 的举报线索**（其他读者可忽略）："
+                      "下面每条链接会打开 GitHub Support 的举报表单并预填被举报的账号；"
+                      "举报理由（如 malware / spam）和说明需要你本人选择、填写、提交，工作流不会替你举报。\n")
+
+          related = []
+          for page in range(1, 21):
+              batch = call("GET", f"/repos/{repo}/issues/{issue['number']}/comments?per_page=100&page={page}") or []
+              related.extend(batch)
+              if len(batch) < 100:
+                  break
+
+          def is_guard(c):
+              user = c.get("user") or {}
+              return (user.get("login") == "github-actions[bot]" and user.get("type") == "Bot"
+                      and marker in (c.get("body") or ""))
+
+          guarded = next((c for c in related if is_guard(c)), None)
+          entry = report_entry()
+          if guarded is None:
+              text = (marker + "\n⚠️ 上面有一条评论已被自动删除：它假装是“遇到同样的问题”，实际是在诱导你在 PowerShell 中下载并运行恶意脚本（`iex (irm ...)` 之类）。**请不要执行**；如果已经执行过，请尽快断网、用另一台设备修改重要账号密码并杀毒。维护者不会在评论里要求你运行这类命令。")
+              if entry:
+                  text += reports_heading("") + entry
+              call("POST", f"/repos/{repo}/issues/{issue['number']}/comments", {"body": text})
+          elif entry and f"<!-- comment-guard-report:{attacker_id} -->" not in (guarded.get("body") or ""):
+              old = guarded.get("body") or ""
+              call("PATCH", f"/repos/{repo}/issues/comments/{guarded['id']}",
+                   {"body": old.rstrip() + reports_heading(old) + entry})
           PY
