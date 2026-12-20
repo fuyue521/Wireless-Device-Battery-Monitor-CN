@@ -34,6 +34,24 @@ bool IsCable(USHORT vid, USHORT pid) {
            (vid == 0x3554 && (pid == 0xF55E || pid == 0xF58C || pid == 0xF58F || pid == 0xF506 || pid == 0xF515));
 }
 
+// Maps a known USB cable PID to its paired 2.4 GHz receiver PID so cable and receiver share one
+// legacyKey (updating the same entry in place instead of leaving a dimmed duplicate for graceSec)
+// and an answering cable claims its paired receiver.
+USHORT PairedReceiverPid(const PollContext& ctx, USHORT vid, USHORT pid) {
+    if (vid != 0x3554) return 0;
+    switch (pid) {
+        case 0xF515: return 0xF517;  // EWEADN USB cable -> 8K receiver
+        case 0xF58C: return 0xF58A;  // VXE Dragonfly R1
+        case 0xF58F: return 0xF58E;
+        case 0xF506: return 0xF505;
+        case 0xF55E: {               // Redragon cable -> F5D5 if present, else F55D
+            bool hasD5 = !ctx.Find(0x3554, 0xF5D5, [](const HidColl&) { return true; }).empty();
+            return hasD5 ? 0xF5D5 : 0xF55D;
+        }
+        default: return 0;
+    }
+}
+
 BYTE Checksum(const BYTE* b) {
     unsigned sum = 0;
     for (int i = 0; i < 16; i++) sum += b[i];
@@ -79,7 +97,13 @@ void PollKysona(PollContext& ctx) {
     // identical mice. Keep the existing single-instance, name-deduplicated behavior.
     std::vector<DeviceObservation> found;
     for (USHORT vendor : { (USHORT)0x3554, (USHORT)0x373B, (USHORT)0x3770, (USHORT)0x33E4, (USHORT)0x3710, (USHORT)0x35BB }) {
-        for (auto [vid, pid] : ctx.Products(vendor)) {
+        auto products = ctx.Products(vendor);
+        // Poll USB cables before 2.4 GHz receivers so an answering cable claims its paired receiver.
+        std::stable_sort(products.begin(), products.end(), [](const auto& a, const auto& b) {
+            return IsCable(a.first, a.second) > IsCable(b.first, b.second);
+        });
+        for (auto [vid, pid] : products) {
+            if (ctx.IsClaimed(vid, pid)) continue;
             // ATK N9 Pro / N9 Ultra headsets speak a serial protocol (atk_serial.cpp); never send
             // them mouse frames, even when the ATK app holds their port and they stay unclaimed.
             if (vid == 0x373B && (pid == 0x11CA || pid == 0x11CB || pid == 0x1203 || pid == 0x1204)) continue;
@@ -120,7 +144,9 @@ void PollKysona(PollContext& ctx) {
                     ctx.Claim(vid, pid);
                     break;
                 }
-                o.identity.legacyKey = L"kysona:" + Hex4(vid) + L":" + Hex4(pid);
+                const USHORT pairedPid = PairedReceiverPid(ctx, vid, pid);
+                const USHORT keyPid = pairedPid ? pairedPid : pid;
+                o.identity.legacyKey = L"kysona:" + Hex4(vid) + L":" + Hex4(keyPid);
                 o.name = CleanName(HidProduct(*c), vid, pid);
                 o.kind = KindFromCollections(ctx.colls, vid, pid);
                 if (o.kind == DeviceKind::Other) o.kind = DeviceKind::Mouse;
@@ -128,17 +154,20 @@ void PollKysona(PollContext& ctx) {
                 o.graceSec = 1800;
                 // A mouse plugged in for charging can show up twice (cable + dongle); keep one.
                 bool dup = false;
-                for (auto& n : seenNames) dup |= n == o.name;
+                for (auto& f : found) {
+                    if (f.identity.legacyKey == o.identity.legacyKey || f.name == o.name) {
+                        dup = true;
+                        if (o.charging) f.charging = true;
+                    }
+                }
                 if (dup) {
                     ctx.Claim(vid, pid);
-                    if (o.charging)
-                        for (auto& f : found)
-                            if (f.name == o.name) f.charging = true;
                 } else {
                     seenNames.push_back(o.name);
                     found.push_back(o);
                     ctx.Claim(vid, pid);
                 }
+                if (pairedPid) ctx.Claim(vid, pairedPid);
                 break;
             }
         }
