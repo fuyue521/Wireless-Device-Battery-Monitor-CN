@@ -36,7 +36,7 @@ constexpr UINT PLACEHOLDER_ID = 1;
 
 enum MenuId : UINT {
     ID_REFRESH = 100, ID_AUTOSTART, ID_HIDE_LAST_KNOWN, ID_WIDGET_BACKGROUND, ID_EXIT, ID_MODE_WIDGET, ID_MODE_TRAY, ID_REPORT, ID_CHECK_UPDATE,
-    ID_BRAND_COLORS, ID_STACKED, ID_SINGLE_DEVICE, ID_LEFT_END,
+    ID_BRAND_COLORS, ID_STACKED, ID_SINGLE_DEVICE, ID_LEFT_END, ID_SPONSOR,
     ID_LANG_AUTO = 400, ID_LANG_ADD, ID_LANG_FIRST,  // "Language": ID_LANG_FIRST + 0..63
     ID_MONITOR_ALL = 300, ID_MONITOR_MAIN, ID_MONITOR_FIRST,  // "Show the widget on": ID_MONITOR_FIRST + 0..31
     ID_DEVICE_FIRST = 1000
@@ -44,6 +44,8 @@ enum MenuId : UINT {
 enum DeviceCmd : UINT { DEV_TOGGLE, DEV_LEFT, DEV_RIGHT, DEV_STRIDE = 4 };
 
 const wchar_t* kAppName = L"Wireless Battery";
+// The Sponsor entry opens the README section, so the QR image and wording can change without a rebuild.
+const wchar_t* kSponsorPage = L"https://github.com/fuyue521/Wireless-Device-Battery-Monitor-CN#sponsor";
 const wchar_t* kRunKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const wchar_t* kRunValue = L"WirelessBattery";
 
@@ -803,6 +805,7 @@ void ShowMenu() {
     AppendMenuW(m, MF_STRING | (AutostartEnabled() ? MF_CHECKED : 0), ID_AUTOSTART, T(L"Start with Windows"));
     AppendMenuW(m, MF_STRING, ID_REPORT, T(L"Request support for a device..."));
     AppendMenuW(m, MF_STRING, ID_CHECK_UPDATE, T(L"Check for updates..."));
+    AppendMenuW(m, MF_STRING, ID_SPONSOR, T(L"Support the project..."));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, ID_EXIT, T(L"Exit"));
     POINT pt;
@@ -855,6 +858,7 @@ void ShowMenu() {
         case ID_MODE_TRAY: SetMode(false); break;
         case ID_REPORT: report::Show(g_inst, g_hwnd); break;
         case ID_CHECK_UPDATE: OnCheckUpdate(); break;
+        case ID_SPONSOR: ShellExecuteW(nullptr, L"open", kSponsorPage, nullptr, nullptr, SW_SHOWNORMAL); break;
         case ID_EXIT: DestroyWindow(g_hwnd); break;
         default:
             if (cmd >= ID_LANG_FIRST && cmd < ID_LANG_FIRST + languages.size()) {
