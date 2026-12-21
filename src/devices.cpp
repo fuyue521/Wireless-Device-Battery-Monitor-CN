@@ -145,6 +145,7 @@ void PollEveryDriver(PollContext& ctx) {
     PollMaono(ctx);  // MAONO PD200W receiver (352F:040E), experimental battery query
     PollPressPlayIcarus(ctx);  // Press Play ICARUS V2 / AJAZZ AJ159NL P NearLink
     PollMl903Nearlink(ctx);    // Thunderobot ML903 NearLink (369B:0024/0114/0134)
+    PollIChipKeyboard(ctx);    // I-CHIP wireless keyboard receiver (056D:C077)
     PollHeadsetControl(ctx);
     PollBluetooth(ctx);   // before the generic HID check: Windows' own level wins for the same device
     PollGenericHid(ctx);
