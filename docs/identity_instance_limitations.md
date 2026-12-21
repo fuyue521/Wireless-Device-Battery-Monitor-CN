@@ -55,6 +55,7 @@ They are recorded here as the exceptions required by the identity migration.
 | upstream batch 2 | `scyrox.cpp` | Active-profile frame carries no serial or unit id. |
 | upstream batch 2 | `ml903_nearlink.cpp` | Reply carries no per-unit id; PIDs select the receiver model. |
 | upstream batch 2 | `pressplay_icarus.cpp` | ICARUS and AJAZZ NearLink replies carry no per-unit id; each PID family keeps its own model key. |
+| upstream batch 2 | `vgn.cpp` | One `372E:10BB` receiver is promised to describe one headset only; the reply carries no per-unit id, so a second receiver/headset or receiver plus cable is not told apart. Display name, connection path and product string do not feed identity. |
 | fallback | `headsetcontrol.cpp` | JSON result identifies a model by VID/PID only, not a physical unit. |
 | fallback | `generic.cpp` HID | Standard HID battery usage exposes no model-level instance id; the old model key is kept. |
 | fallback | `xinput.cpp` | XInput slots are distinct; a model with the same PID in another backend can only be distinguished by slot. |
