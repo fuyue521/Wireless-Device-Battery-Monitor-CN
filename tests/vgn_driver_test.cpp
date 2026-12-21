@@ -30,6 +30,9 @@ bool ExpectInt(long long actual, long long expected, const char* what) {
 
 constexpr int kOverallBudgetMs = 4000;
 constexpr int kExchangeBudgetMs = 800;
+// HidDev::SetOutputAndRead sends the output report through a control transfer that HidIoctl bounds
+// at 1000 ms, and only then waits up to its timeout argument for the first input report.
+constexpr int kSendControlMaxMs = 1000;
 constexpr USHORT kVid = 0x372E;
 constexpr USHORT kPid = 0x10BB;
 
@@ -39,7 +42,9 @@ struct FakeTransport {
     bool sendFail = false;  // SetOutputAndRead returns -1, like a failed write or no reply
     std::wstring product = L"VGN OMNISOUND (ZHOUTING) 2.4 GHz";
     int flushDelayMs = 0;
-    int sendDelayMs = 0;
+    int sendCostMs = 0;    // actual time the internal send control transfer takes (<= 1000 ms)
+    int sendDelayMs = 0;   // delay after the send before the first reply is ready (inside the read wait)
+    int replyDelayMs = 0;  // same, but takes precedence over sendDelayMs when non-zero
     bool slowNoise = false;  // every read waits out a slice of its timeout and answers noise
 
     int opens = 0;
@@ -74,6 +79,14 @@ void CheckTimedCall(int timeoutMs, const char* what) {
         Expect((long long)timeoutMs <= leftExchange + 5,
                "timeout does not exceed what is left of the 800 ms exchange deadline from the first send");
     }
+}
+
+void CheckSetOutputAndReadBudget(int timeoutMs) {
+    if (fake.openAt == 0) return;
+    const ULONGLONG now = GetTickCount64();
+    const long long leftOverall = (long long)kOverallBudgetMs - (long long)(now - fake.openAt);
+    Expect((long long)timeoutMs + kSendControlMaxMs <= leftOverall + 5,
+           "SetOutputAndRead's read wait plus the bounded 1000 ms internal send fits the 4000 ms overall deadline");
 }
 
 HidColl Collection(USHORT vid = kVid, USHORT pid = kPid, USHORT page = 0x000C, USHORT usage = 0x0001,
@@ -172,13 +185,22 @@ int HidDev::SetOutputAndRead(const std::vector<BYTE>& data, std::vector<BYTE>& b
         fake.sendAt = now;
     }
     CheckTimedCall(timeoutMs, "SetOutputAndRead timeout is positive and within the remaining budget");
-    if (fake.sendDelayMs > 0) Sleep((DWORD)fake.sendDelayMs);
+    CheckSetOutputAndReadBudget(timeoutMs);
+    // Model the two stages of CN HidDev::SetOutputAndRead separately: first the bounded control send
+    // (up to 1000 ms), then the read wait that only accepts a reply arriving within timeoutMs.
+    if (fake.sendCostMs > 0) Sleep((DWORD)fake.sendCostMs);
     if (fake.sendFail) return -1;
     if (fake.slowNoise) {
         buf = Noise();
         return (int)buf.size();
     }
     if (fake.replies.empty()) return -1;
+    const int delay = fake.replyDelayMs > 0 ? fake.replyDelayMs : fake.sendDelayMs;
+    if (delay > timeoutMs) {
+        Sleep((DWORD)timeoutMs);
+        return -1;
+    }
+    if (delay > 0) Sleep((DWORD)delay);
     buf = fake.replies.front();
     fake.replies.erase(fake.replies.begin());
     return (int)buf.size();
@@ -482,24 +504,81 @@ void TestDeadlines() {
         Expect(fake.readTimeouts[0] > 0 && fake.readTimeouts[0] <= 800 - 100,
                "the continued listen gets only the remaining part of the original 800 ms budget");
 
-    // Open and flush consume most of the overall 4000 ms deadline. The exchange timeout must be
-    // capped by what is left, and there is not enough budget to reserve the 1000 ms product query,
-    // so the already-known fallback name is used.
+    // Open/flush and the bounded internal send consume most of the overall 4000 ms deadline. The
+    // first read wait must be capped by what remains after reserving the full 1000 ms send. A reply
+    // arriving inside that capped wait is accepted, and too little budget is left to reserve the
+    // product-name query, so the known fallback name is used.
     Reset();
     PollContext late;
     const HidColl cl = Collection();
     late.colls = { cl };
-    fake.flushDelayMs = 3300;
+    fake.flushDelayMs = 2350;
+    fake.sendCostMs = 1000;
+    fake.replyDelayMs = 250;
     fake.replies = { Numbered(73) };
     PollVgn(late);
     const ULONGLONG lateElapsed = fake.openAt != 0 ? GetTickCount64() - fake.openAt : 0;
     if (!fake.sendTimeouts.empty())
-        Expect(fake.sendTimeouts[0] > 0 && fake.sendTimeouts[0] <= 730,
-               "the exchange timeout is capped by the remaining part of the single 4000 ms deadline");
+        Expect(fake.sendTimeouts[0] > 0 && fake.sendTimeouts[0] <= 700,
+               "the first read wait is capped by what remains after the bounded 1000 ms send");
     ExpectInt(fake.productQueries, 0, "too little budget left skips the product query instead of overrunning");
     CheckObservation(late, cl, 73, L"VGN OMNISOUND (ZHOUTING)",
-                     "the late but valid reading uses the fallback name inside the overall deadline");
+                     "a reply inside the capped wait is accepted and uses the fallback name");
     Expect(lateElapsed <= 4000 + 500, "the whole poll stays inside the 4000 ms budget (wide wall-clock guard)");
+}
+
+void TestSetOutputAndReadBudget() {
+    // Slow Open/Flush leaves less than the bounded internal send time. No positive read wait can
+    // fit with a 1000 ms send inside the overall deadline, so no call may be started and the reply
+    // that would only become ready after the deadline must not be accepted.
+    Reset();
+    PollContext noRoom;
+    noRoom.colls = { Collection() };
+    fake.flushDelayMs = 3300;
+    fake.sendCostMs = 1000;
+    fake.replies = { Numbered(70) };
+    PollVgn(noRoom);
+    const ULONGLONG noRoomElapsed = fake.openAt != 0 ? GetTickCount64() - fake.openAt : 0;
+    ExpectInt(fake.sends, 0, "no send starts when the bounded send plus a positive read wait cannot fit");
+    Expect(noRoom.observations.empty() && noRoom.claimed.empty() && noRoom.claimedInstances.empty(),
+           "a reply after a too-slow send is not accepted and produces no claim");
+    ExpectInt(fake.productQueries, 0, "no product query is made when the exchange cannot fit");
+    Expect(noRoomElapsed <= 4000 + 400,
+           "opening, flushing and giving up stay inside the overall budget (wide wall-clock guard)");
+
+    // With the full overall budget, a send control transfer taking its full 1000 ms still lets a
+    // valid reply through inside the deadline, and the product name can still be shown.
+    Reset();
+    PollContext slowSend;
+    const HidColl cs = Collection();
+    slowSend.colls = { cs };
+    fake.sendCostMs = 1000;
+    fake.replies = { Numbered(84) };
+    PollVgn(slowSend);
+    CheckObservation(slowSend, cs, 84, fake.product,
+                     "a valid reply after a 1000 ms send is accepted inside the overall deadline");
+    ExpectInt(fake.productQueries, 1, "the product name is queried after a valid reading when the budget allows");
+    const ULONGLONG slowSendElapsed = fake.openAt != 0 ? GetTickCount64() - fake.openAt : 0;
+    Expect(slowSendElapsed <= 4000 + 500,
+           "the send, read wait and product query stay inside the budget (wide wall-clock guard)");
+
+    // Tight overall budget: a reply that would only arrive after the capped read wait (past the
+    // overall deadline) is not accepted, and no claim or product-name query is produced.
+    Reset();
+    PollContext lateReply;
+    lateReply.colls = { Collection() };
+    fake.flushDelayMs = 2350;
+    fake.sendCostMs = 1000;
+    fake.replyDelayMs = 700;
+    fake.replies = { Numbered(71) };
+    PollVgn(lateReply);
+    const ULONGLONG lateReplyElapsed = fake.openAt != 0 ? GetTickCount64() - fake.openAt : 0;
+    ExpectInt(fake.sends, 1, "a tight overall budget still gets exactly one bounded request");
+    Expect(lateReply.observations.empty() && lateReply.claimed.empty() && lateReply.claimedInstances.empty(),
+           "a reply that arrives only after the overall deadline is rejected without a claim");
+    ExpectInt(fake.productQueries, 0, "a timed-out exchange never queries the product name");
+    Expect(lateReplyElapsed <= 4000 + 400,
+           "the send plus the capped read wait do not overrun the 4000 ms deadline (wide wall-clock guard)");
 }
 
 }  // namespace
@@ -513,6 +592,7 @@ int main() {
     TestFilteringAndClaims();
     TestProductNameAndFallback();
     TestDeadlines();
+    TestSetOutputAndReadBudget();
     if (failures != 0) {
         std::fprintf(stderr, "VGN driver tests failed: %d expectation(s)\n", failures);
         return 1;
