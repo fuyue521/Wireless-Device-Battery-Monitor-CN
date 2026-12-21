@@ -51,6 +51,7 @@ void PollEveryDriver(PollContext& ctx) {
     PollGlorious(ctx);
     PollAula(ctx);       // before Kysona, which shares the 3554 vendor id and would probe it first
     PollIlovbee(ctx);    // iLovBee B98 on the 258A:01BB receiver (same 0x13 frame as PollAula)
+    PollSinowealthReceiver(ctx);  // Sinowealth 258A:002F receiver, before generic fallbacks
     PollAulaMouse(ctx);  // AULA X9 Ultra on the shared 320F:22A0 receiver
     PollAulaHeadset(ctx);  // AULA A7Pro on 38A6:0001
     PollPmoWave75(ctx);  // 36B0:3002 PMOKEY WAVE 75 receiver, exact ids only
@@ -77,6 +78,7 @@ void PollEveryDriver(PollContext& ctx) {
     PollNinjutso(ctx);
     PollSprime(ctx);
     PollVgnV98Pro(ctx);
+    PollVgn(ctx);        // VGN OMNISOUND (ZHOUTING) headset on its 372E:10BB 2.4 GHz receiver, exact ids only
     PollAkko(ctx);       // Akko V9 Dash Pro / Dash V9 Ultra receivers (before Rongyuan)
     PollRongyuan(ctx);
     PollVgnTurbo(ctx);   // VGN Dragonfly Turbo (391D kc2), before PollSonix / VGN ids
@@ -99,6 +101,7 @@ void PollEveryDriver(PollContext& ctx) {
     PollMchoseA5(ctx);   // MCHOSE first-generation A5 mice (VID 2023)
     PollRapoo(ctx);
     PollAreson(ctx);
+    PollRedragonEvision(ctx);  // exact 320F:226F FF1C:0092 receiver; before generic fallbacks
     PollMchoseG3(ctx);
     PollMsi(ctx);
     PollMachenike(ctx);  // before Ajazz in PollMiscMice, which shares the L7's 248A vendor id
@@ -145,6 +148,7 @@ void PollEveryDriver(PollContext& ctx) {
     PollMaono(ctx);  // MAONO PD200W receiver (352F:040E), experimental battery query
     PollPressPlayIcarus(ctx);  // Press Play ICARUS V2 / AJAZZ AJ159NL P NearLink
     PollMl903Nearlink(ctx);    // Thunderobot ML903 NearLink (369B:0024/0114/0134)
+    PollIChipKeyboard(ctx);    // I-CHIP wireless keyboard receiver (056D:C077)
     PollHeadsetControl(ctx);
     PollBluetooth(ctx);   // before the generic HID check: Windows' own level wins for the same device
     PollGenericHid(ctx);

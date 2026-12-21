@@ -73,6 +73,7 @@ ajazz_ak992_driver_test_SOURCES := src/drivers/ajazz_ak992.cpp
 ajazz_aula_receivers_driver_test_SOURCES := src/drivers/ajazz_aula_receivers.cpp
 aula_driver_test_SOURCES := src/drivers/aula_headset.cpp src/drivers/aula_mouse.cpp
 ilovbee_driver_test_SOURCES := src/drivers/ilovbee.cpp
+sinowealth_receiver_test_SOURCES := src/drivers/sinowealth_receiver.cpp src/identity.cpp
 mchose_a5_driver_test_SOURCES := src/drivers/mchose_a5.cpp
 mchose_v9pro_driver_test_SOURCES := src/drivers/mchose_v9pro.cpp
 mchose_v9turbo_driver_test_SOURCES := src/drivers/mchose_v9turbo.cpp
@@ -86,6 +87,9 @@ solakaka_driver_test_SOURCES := src/drivers/solakaka.cpp
 scyrox_driver_test_SOURCES := src/drivers/scyrox.cpp
 ml903_nearlink_driver_test_SOURCES := src/drivers/ml903_nearlink.cpp
 pressplay_icarus_driver_test_SOURCES := src/drivers/pressplay_icarus.cpp
+vgn_driver_test_SOURCES := src/drivers/vgn.cpp src/identity.cpp
+ichip_keyboard_driver_test_SOURCES := src/drivers/ichip_keyboard.cpp src/identity.cpp
+redragon_evision_driver_test_SOURCES := src/drivers/redragon_evision.cpp src/identity.cpp src/reconcile.cpp
 
 # Tests that do not need the Win32 CXXFLAGS keep their original standalone flags.
 rapoo_protocol_test_CXXFLAGS := -std=c++17 -O2 -Wall

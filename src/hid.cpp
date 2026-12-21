@@ -68,12 +68,16 @@ namespace {
 // call instead of forever.
 constexpr DWORD kCtrlTimeoutMs = 1000;
 
-// Runs one HID IOCTL as an overlapped transfer and aborts it after kCtrlTimeoutMs. Returns true only
-// when the request actually completed; a timed-out request is a failure, never retried here.
-// CancelIoEx(h, &ov) cancels this OVERLAPPED only, so a read armed by SetOutputAndRead on the same
-// handle keeps running. On timeout GetOverlappedResult(TRUE) waits for the aborted request to be
-// reaped, because the OVERLAPPED/event must outlive it (the same sequence GetFeatureByte has used).
-bool HidIoctl(HANDLE h, DWORD code, void* in, DWORD inLen, void* out, DWORD outLen, DWORD* returned) {
+// Runs one HID IOCTL as an overlapped transfer and aborts it after timeoutMs (default
+// kCtrlTimeoutMs). Returns true only when the request actually completed; a timed-out request is a
+// failure, never retried here. CancelIoEx(h, &ov) cancels this OVERLAPPED only, so a read armed by
+// SetOutputAndRead on the same handle keeps running. On timeout GetOverlappedResult(TRUE) waits for
+// the aborted request to be reaped, because the OVERLAPPED/event must outlive it (the same sequence
+// GetFeatureByte has used). The optional timeout lets SetOutputAndReadBounded bound this control
+// send's cooperative wait by the remaining shared budget instead of the full kCtrlTimeoutMs,
+// without changing any existing caller's semantics.
+bool HidIoctl(HANDLE h, DWORD code, void* in, DWORD inLen, void* out, DWORD outLen, DWORD* returned,
+              DWORD timeoutMs = kCtrlTimeoutMs) {
     DWORD ignored = 0;
     if (!returned) returned = &ignored;
     OVERLAPPED ov{};
@@ -81,7 +85,7 @@ bool HidIoctl(HANDLE h, DWORD code, void* in, DWORD inLen, void* out, DWORD outL
     if (!ov.hEvent) return false;
     BOOL done = DeviceIoControl(h, code, in, inLen, out, outLen, returned, &ov);
     if (!done && GetLastError() == ERROR_IO_PENDING) {
-        if (WaitForSingleObject(ov.hEvent, kCtrlTimeoutMs) == WAIT_OBJECT_0) {
+        if (WaitForSingleObject(ov.hEvent, timeoutMs) == WAIT_OBJECT_0) {
             done = GetOverlappedResult(h, &ov, returned, FALSE);
         } else {
             CancelIoEx(h, &ov);
@@ -229,6 +233,49 @@ int HidDev::SetOutputAndRead(const std::vector<BYTE>& data, std::vector<BYTE>& b
         } else {
             CancelIoEx(h_, &ov);  // this transfer only
             done = GetOverlappedResult(h_, &ov, &got, TRUE) != FALSE && sent;
+        }
+    }
+    CloseHandle(ov.hEvent);
+    if (!done || got == 0) return -1;
+    size_t off = tmp[0] == 0 ? 1 : 0;
+    buf.assign(tmp.begin() + off, tmp.begin() + got);
+    return (int)buf.size();
+}
+
+int HidDev::SetOutputAndReadBounded(const std::vector<BYTE>& data, std::vector<BYTE>& buf, int budgetMs) {
+    if (!ok() || !overlapped_ || !c_.inLen() || !c_.outLen() || data.empty() || budgetMs <= 0) return -1;
+    // Cooperative bounded exchange, not a real-time hard guarantee: the wait for the output control
+    // send and the wait for the first input report use only what remains of budgetMs measured from
+    // method entry. CancelIoEx followed by GetOverlappedResult(TRUE) to reap, a synchronously
+    // completing IOCTL and OS scheduling cannot be pre-empted, so the wall clock can exceed
+    // budgetMs if the driver stalls (the same limitation as the other HID primitives).
+    const ULONGLONG deadline = GetTickCount64() + (ULONGLONG)budgetMs;
+    std::vector<BYTE> out(c_.outLen(), 0);
+    memcpy(out.data(), data.data(), std::min(out.size(), data.size()));
+    std::vector<BYTE> tmp(c_.inLen(), 0);
+    OVERLAPPED ov{};
+    ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!ov.hEvent) return -1;
+    DWORD got = 0;
+    bool done = false;
+    if (ReadFile(h_, tmp.data(), (DWORD)tmp.size(), nullptr, &ov) || GetLastError() == ERROR_IO_PENDING) {
+        LONGLONG left = (LONGLONG)deadline - (LONGLONG)GetTickCount64();
+        bool sent = false;
+        if (left > 0) {
+            // Never give the send its full 1000 ms cap when the shared budget has less left than that.
+            const DWORD sendMs = (DWORD)(left < (LONGLONG)kCtrlTimeoutMs ? left : (LONGLONG)kCtrlTimeoutMs);
+            sent = HidIoctl(h_, IOCTL_HID_SET_OUTPUT_REPORT, out.data(), (DWORD)out.size(), nullptr, 0, nullptr, sendMs);
+        }
+        left = (LONGLONG)deadline - (LONGLONG)GetTickCount64();
+        if (sent && left > 0 && WaitForSingleObject(ov.hEvent, (DWORD)left) == WAIT_OBJECT_0) {
+            done = GetOverlappedResult(h_, &ov, &got, FALSE) != FALSE;
+        }
+        if (!done) {
+            // Budget exhausted (or send/read failed): cancel and reap the armed read. The reap is
+            // not pre-emptible and gets no further timeout; never accept a reply completing at/after
+            // the budget.
+            CancelIoEx(h_, &ov);
+            GetOverlappedResult(h_, &ov, &got, TRUE);
         }
     }
     CloseHandle(ov.hEvent);

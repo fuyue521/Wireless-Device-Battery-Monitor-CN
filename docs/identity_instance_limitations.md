@@ -45,6 +45,7 @@ They are recorded here as the exceptions required by the identity migration.
 | upstream batch 1 | `mchose_a5.cpp` | First-generation A5 receiver IDs are shared by Pro/Pro Max and expose no per-unit id. |
 | upstream batch 1 | `mchose_v9pro.cpp` | 291D:385D BLK dongle reply has no per-unit id; one headset per model key. |
 | upstream batch 1 | `mchose_v9turbo.cpp` | V9 Turbo family PIDs identify the model only; reply carries no per-unit id. |
+| upstream batch 1 | `sinowealth_receiver.cpp` | One receiver paired with one mouse gets only the model-level single-instance identity; same-model multiple mice/receivers or receiver plus cable are not separately identified. There is no per-unit id, and display name or path does not participate in identity. |
 | upstream batch 1 | `xiberia.cpp` | K03S reply has no per-unit id; product string and receiver PID select the model. |
 | upstream batch 2 | `crociris.cpp` | GetDeviceStatus reply carries no per-unit id; the 8K receiver identifies the mouse. |
 | upstream batch 2 | `hecate_mojhon.cpp` | HECATE cable and receiver links are one headset; MOJHON reply has no per-unit id. |
@@ -55,6 +56,9 @@ They are recorded here as the exceptions required by the identity migration.
 | upstream batch 2 | `scyrox.cpp` | Active-profile frame carries no serial or unit id. |
 | upstream batch 2 | `ml903_nearlink.cpp` | Reply carries no per-unit id; PIDs select the receiver model. |
 | upstream batch 2 | `pressplay_icarus.cpp` | ICARUS and AJAZZ NearLink replies carry no per-unit id; each PID family keeps its own model key. |
+| upstream batch 2 | `vgn.cpp` | One `372E:10BB` receiver is promised to describe one headset only; the reply carries no per-unit id, so a second receiver/headset or receiver plus cable is not told apart. Display name, connection path and product string do not feed identity. |
+| upstream batch 2 | `redragon_evision.cpp` | Only a model-level single-instance identity for one `320F:226F` receiver paired with one mouse: same-model multiple mice/receivers or receiver plus cable are not identified separately. The 16-bit request sequence is not identity; display name and path do not participate in identity. |
 | fallback | `headsetcontrol.cpp` | JSON result identifies a model by VID/PID only, not a physical unit. |
 | fallback | `generic.cpp` HID | Standard HID battery usage exposes no model-level instance id; the old model key is kept. |
 | fallback | `xinput.cpp` | XInput slots are distinct; a model with the same PID in another backend can only be distinguished by slot. |
+| P1 | `ichip_keyboard.cpp` | 只承诺单个键盘的型号级单实例身份（内置来源 + `056D:C077`）；同型号第二个键盘/接收器或接收器加线缆不分别识别；显示名、产品字符串和 HID 路径不是身份，不改身份归并核心（未实机验证）。 |

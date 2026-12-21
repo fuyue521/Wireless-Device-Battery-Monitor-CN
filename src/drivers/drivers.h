@@ -69,6 +69,7 @@ void PollAjazzAk992(PollContext& ctx);  // AJAZZ AK992 on the Telink 2.4 GHz rec
 void PollAjazzAj200p(PollContext& ctx);  // AJAZZ AJ200 / AJ200P 2.4 GHz receivers (VID 363C)
 void PollAula(PollContext& ctx);      // AULA F75 / F87 Pro / F99 / HERO 68 Air keyboards (before Kysona)
 void PollIlovbee(PollContext& ctx);  // iLovBee B98 keyboard on the 258A:01BB 2.4 GHz receiver
+void PollSinowealthReceiver(PollContext& ctx);  // Sinowealth 258A:002F receiver, read-only feature reports
 void PollAulaHeadset(PollContext& ctx);  // AULA A7Pro 2.4 GHz headset
 void PollAulaMouse(PollContext& ctx);    // AULA X9 Ultra mouse on the shared 320F:22A0 receiver
 void PollPmoWave75(PollContext& ctx);  // PMOKEY WAVE 75 (WOBKEY) on the 36B0:3002 2.4 GHz receiver
@@ -95,6 +96,7 @@ void PollFinalmouse(PollContext& ctx);  // Finalmouse UltralightX / Starlight X 
 void PollNinjutso(PollContext& ctx);  // Sora V2 (1915:AE1C 1K receiver, AE11 cable) and Ten / Ten Air (093A:EB01 / 093A:E020)
 void PollSprime(PollContext& ctx);    // Sprime PM1 (1915:AC1C / AD8C receivers, AC11-AC13 cable)
 void PollVgnV98Pro(PollContext& ctx); // VGN V98Pro V4 keyboard (391D:2A03/2A04 receiver, 200B/200C cable)
+void PollVgn(PollContext& ctx);        // VGN OMNISOUND (ZHOUTING) headset on its 372E:10BB 2.4 GHz receiver
 void PollRongyuan(PollContext& ctx);  // Rongyuan receivers (Attack Shark, Ajazz keyboards, ...)
 void PollSonyInzone(PollContext& ctx);  // Sony INZONE H9 II / H5 / Buds
 void PollSonix(PollContext& ctx);     // SONiX keyboards on their 2.4 GHz dongle (AJAZZ AK820 MAX, AK980 V2, AULA F108 Pro)
@@ -128,6 +130,7 @@ void PollMl903Nearlink(PollContext& ctx);  // Thunderobot ML903 NearLink (369B:0
 void PollPressPlayIcarus(PollContext& ctx);  // Press Play ICARUS V2 / AJAZZ AJ159NL P NearLink
 void PollRapoo(PollContext& ctx);     // Rapoo VT gaming mice incl. VT1 Pro Max (passive battery reports)
 void PollAreson(PollContext& ctx);    // Areson 25A7 receivers (Redragon M913 / M915)
+void PollRedragonEvision(PollContext& ctx);  // Redragon Evision receiver 320F:226F, FF1C:0092
 void PollMchose(PollContext& ctx);    // MCHOSE mice (L7 / M7 / A7 / K7 families, VID 5253)
 void PollMachenike(PollContext& ctx); // Machenike L7 Arctic / L7 Mix, receiver 248A:FF4C and cable FF4E
 void PollNiceboy(PollContext& ctx);   // Niceboy MW400 on its 248A:FA02 receiver (before the other 248A pollers)
@@ -160,6 +163,7 @@ void PollPhoneLink(PollContext& ctx);  // phone linked with Microsoft Phone Link
 void PollGalaxyBuds(PollContext& ctx); // Samsung Galaxy Buds (Bluetooth RFCOMM, not HID)
 void PollMoondrop(PollContext& ctx);   // MOONDROP GM01 Pro headset (WalkPlay 2.4 GHz dongle)
 void PollAlienware(PollContext& ctx);  // Alienware AW920H headset on its 2.4 GHz dongle (413C:A515)
+void PollIChipKeyboard(PollContext& ctx);  // I-CHIP wireless keyboard receiver (056D:C077)
 // Fallbacks.
 void PollHeadsetControl(PollContext &ctx); // only if headsetcontrol.exe is installed
 void PollGenericHid(PollContext &ctx);
