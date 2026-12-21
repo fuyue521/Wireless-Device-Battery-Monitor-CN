@@ -51,6 +51,7 @@ ULONGLONG openedAtMs = 0;
 int opens = 0, flushes = 0, writes = 0, reads = 0, closes = 0, productCalls = 0;
 bool openOk = true, writeOk = true;
 int openDelayMs = 0, flushDelayMs = 0, writeDelayMs = 0;
+int immediateReadErrors = 0;
 
 void ClearTransport() {
     replies.clear();
@@ -62,6 +63,7 @@ void ClearTransport() {
     opens = flushes = writes = reads = closes = productCalls = 0;
     openOk = writeOk = true;
     openDelayMs = flushDelayMs = writeDelayMs = 0;
+    immediateReadErrors = 0;
 }
 
 void Begin(const char* name) {
@@ -260,6 +262,10 @@ int HidDev::Read(std::vector<BYTE>& buf, int timeoutMs) {
     ++reads;
     calls.push_back(Call{ false, timeoutMs, GetTickCount64() });
     if (replies.empty()) {
+        if (immediateReadErrors > 0) {
+            --immediateReadErrors;
+            return -1;
+        }
         if (timeoutMs > 0) Sleep((DWORD)timeoutMs);
         return -1;
     }
@@ -523,6 +529,32 @@ int main() {
         CHECK(opens == 1 && openedPath == L"vendor" && flushes == 1 && writes == 1);
         CHECK(reads >= 1);
         CHECK(requests.size() == 1);
+        CheckExactRequest();
+        CheckAsleep(ctx);
+        CheckClaims(ctx, L"vendor");
+        CheckNoProduct();
+        CheckCallsBounded();
+        CheckWallBound();
+    }
+
+    // A read error/timeout return (-1) is not a short noise frame. It must end this attempt
+    // immediately: one Read only, no resent request, no retry spin until the exchange deadline,
+    // and the same single asleep/unknown/non-charging observation with both claims. If a buggy
+    // implementation calls Read again, the mock's second call blocks like a normal timeout.
+    {
+        Begin("immediate Read failure: one Read, immediate asleep observation, no resend or fake reading");
+        immediateReadErrors = 1;
+        PollContext ctx;
+        ctx.colls.push_back(Collection(L"vendor"));
+        const ULONGLONG started = GetTickCount64();
+        PollRedragonEvision(ctx);
+        const ULONGLONG elapsed = GetTickCount64() - started;
+        CHECK(opens == 1 && openedPath == L"vendor" && flushes == 1 && writes == 1);
+        CHECK(reads == 1);
+        if (reads != 1) std::printf("  observed reads=%d (expected 1)\n", reads);
+        CHECK(requests.size() == 1);
+        CHECK(elapsed < 1000);  // wide guard: do not sit out the 1500 ms exchange on an immediate error
+        if (elapsed >= 1000) std::printf("  observed elapsedMs=%llu (expected <1000)\n", (unsigned long long)elapsed);
         CheckExactRequest();
         CheckAsleep(ctx);
         CheckClaims(ctx, L"vendor");
