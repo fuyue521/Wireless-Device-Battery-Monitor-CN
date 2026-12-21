@@ -45,6 +45,7 @@ They are recorded here as the exceptions required by the identity migration.
 | upstream batch 1 | `mchose_a5.cpp` | First-generation A5 receiver IDs are shared by Pro/Pro Max and expose no per-unit id. |
 | upstream batch 1 | `mchose_v9pro.cpp` | 291D:385D BLK dongle reply has no per-unit id; one headset per model key. |
 | upstream batch 1 | `mchose_v9turbo.cpp` | V9 Turbo family PIDs identify the model only; reply carries no per-unit id. |
+| upstream batch 1 | `sinowealth_receiver.cpp` | One receiver paired with one mouse gets only the model-level single-instance identity; same-model multiple mice/receivers or receiver plus cable are not separately identified. There is no per-unit id, and display name or path does not participate in identity. |
 | upstream batch 1 | `xiberia.cpp` | K03S reply has no per-unit id; product string and receiver PID select the model. |
 | upstream batch 2 | `crociris.cpp` | GetDeviceStatus reply carries no per-unit id; the 8K receiver identifies the mouse. |
 | upstream batch 2 | `hecate_mojhon.cpp` | HECATE cable and receiver links are one headset; MOJHON reply has no per-unit id. |
