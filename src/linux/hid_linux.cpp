@@ -267,6 +267,22 @@ int HidDev::SetOutputAndRead(const std::vector<BYTE>& data, std::vector<BYTE>& b
     return Read(buf, timeoutMs);
 }
 
+int HidDev::SetOutputAndReadBounded(const std::vector<BYTE>& data, std::vector<BYTE>& buf, int budgetMs) {
+    if (!ok() || !c_.inLen() || !c_.outLen() || data.empty() || budgetMs <= 0) return -1;
+    const ULONGLONG deadline = GetTickCount64() + (ULONGLONG)budgetMs;
+    std::vector<BYTE> out(c_.outLen(), 0);
+    memcpy(out.data(), data.data(), std::min(out.size(), data.size()));
+    // hidraw has no overlapped I/O: HIDIOCSOUTPUT is a blocking ioctl with no timeout argument (the
+    // same limitation as Write()/SetFeature() above), so unlike the Windows backend this stage
+    // cannot be pre-empted at the shared deadline. Everything after it uses only the time left in
+    // the one budget; the read wait never receives a fresh timeout. If this ioctl stalls, the total
+    // can exceed budgetMs by its duration on Linux.
+    if (ioctl(fd_, HIDIOCSOUTPUT(out.size()), out.data()) < 0) return -1;
+    const long long left = (long long)deadline - (long long)GetTickCount64();
+    if (left <= 0) return -1;
+    return Read(buf, (int)left);
+}
+
 int HidDev::WriteAndRead(const std::vector<BYTE>& data, std::vector<BYTE>& buf, int timeoutMs,
                          bool* writeSucceeded) {
     if (writeSucceeded) *writeSucceeded = false;
