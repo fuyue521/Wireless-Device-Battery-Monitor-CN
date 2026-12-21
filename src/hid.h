@@ -71,6 +71,10 @@ public:
     // For collections without an interrupt OUT pipe (WriteFile fails there): arms a read, sends
     // `data` with HidD_SetOutputReport, and returns the first input report like Read() does.
     int SetOutputAndRead(const std::vector<BYTE>& data, std::vector<BYTE>& buf, int timeoutMs);
+    // Same exchange with one absolute budget measured from entering this method: the bounded output
+    // control transfer, waiting for the first input report and cancelling the read all share
+    // `budgetMs`. The legacy SetOutputAndRead above keeps its timeout-after-send semantics.
+    int SetOutputAndReadBounded(const std::vector<BYTE>& data, std::vector<BYTE>& buf, int budgetMs);
     void Flush();  // discard queued input reports
 
     bool SetFeature(const std::vector<BYTE>& data);

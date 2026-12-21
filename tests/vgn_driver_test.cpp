@@ -50,6 +50,7 @@ struct FakeTransport {
     int opens = 0;
     int flushes = 0;
     int sends = 0;
+    int legacySends = 0;  // calls to the old timeout-after-send SetOutputAndRead
     int reads = 0;
     int closes = 0;
     int productQueries = 0;
@@ -89,6 +90,21 @@ void CheckSetOutputAndReadBudget(int timeoutMs) {
            "SetOutputAndRead's read wait plus the bounded 1000 ms internal send fits the 4000 ms overall deadline");
 }
 
+void CheckBoundedBudget(int budgetMs) {
+    if (!ExpectInt(budgetMs > 0, 1, "SetOutputAndReadBounded budget is positive")) return;
+    const ULONGLONG now = GetTickCount64();
+    if (fake.openAt != 0) {
+        const long long leftOverall = (long long)kOverallBudgetMs - (long long)(now - fake.openAt);
+        Expect((long long)budgetMs <= leftOverall + 5,
+               "the bounded call budget fits what is left of the 4000 ms overall deadline");
+    }
+    if (fake.sentAny) {
+        const long long leftExchange = (long long)kExchangeBudgetMs - (long long)(now - fake.sendAt);
+        Expect((long long)budgetMs <= leftExchange + 5,
+               "the bounded call budget fits what is left of the 800 ms exchange origin");
+    }
+}
+
 HidColl Collection(USHORT vid = kVid, USHORT pid = kPid, USHORT page = 0x000C, USHORT usage = 0x0001,
                    USHORT inLen = 32, USHORT outLen = 64, const wchar_t* path = L"vgn-control") {
     HidColl c;
@@ -125,6 +141,25 @@ std::vector<BYTE> Noise() {
     r[0] = 0x02;
     r[1] = 0x7C;
     return r;
+}
+
+// Answers one reply inside the read-wait portion of a shared budget. A reply that would become
+// ready only after waitBudgetMs is not accepted: the fake waits out the budget and returns -1.
+int DeliverAfterSend(std::vector<BYTE>& buf, int waitBudgetMs) {
+    if (fake.slowNoise) {
+        buf = Noise();
+        return (int)buf.size();
+    }
+    if (fake.replies.empty()) return -1;
+    const int delay = fake.replyDelayMs > 0 ? fake.replyDelayMs : fake.sendDelayMs;
+    if (delay > waitBudgetMs) {
+        if (waitBudgetMs > 0) Sleep((DWORD)waitBudgetMs);
+        return -1;
+    }
+    if (delay > 0) Sleep((DWORD)delay);
+    buf = fake.replies.front();
+    fake.replies.erase(fake.replies.begin());
+    return (int)buf.size();
 }
 
 void CheckObservation(PollContext& ctx, const HidColl& c, int percent, const std::wstring& expectedName,
@@ -177,6 +212,7 @@ void HidDev::Flush() {
 }
 int HidDev::SetOutputAndRead(const std::vector<BYTE>& data, std::vector<BYTE>& buf, int timeoutMs) {
     ++fake.sends;
+    ++fake.legacySends;
     fake.sent.push_back(data);
     fake.sendTimeouts.push_back(timeoutMs);
     const ULONGLONG now = GetTickCount64();
@@ -186,24 +222,36 @@ int HidDev::SetOutputAndRead(const std::vector<BYTE>& data, std::vector<BYTE>& b
     }
     CheckTimedCall(timeoutMs, "SetOutputAndRead timeout is positive and within the remaining budget");
     CheckSetOutputAndReadBudget(timeoutMs);
-    // Model the two stages of CN HidDev::SetOutputAndRead separately: first the bounded control send
-    // (up to 1000 ms), then the read wait that only accepts a reply arriving within timeoutMs.
+    // Legacy semantics: the bounded control send (up to 1000 ms), then a read wait of timeoutMs.
     if (fake.sendCostMs > 0) Sleep((DWORD)fake.sendCostMs);
     if (fake.sendFail) return -1;
-    if (fake.slowNoise) {
-        buf = Noise();
-        return (int)buf.size();
+    return DeliverAfterSend(buf, timeoutMs);
+}
+int HidDev::SetOutputAndReadBounded(const std::vector<BYTE>& data, std::vector<BYTE>& buf, int budgetMs) {
+    ++fake.sends;
+    fake.sent.push_back(data);
+    fake.sendTimeouts.push_back(budgetMs);
+    const ULONGLONG entry = GetTickCount64();
+    if (!fake.sentAny) {
+        fake.sentAny = true;
+        fake.sendAt = entry;
     }
-    if (fake.replies.empty()) return -1;
-    const int delay = fake.replyDelayMs > 0 ? fake.replyDelayMs : fake.sendDelayMs;
-    if (delay > timeoutMs) {
-        Sleep((DWORD)timeoutMs);
-        return -1;
+    CheckBoundedBudget(budgetMs);
+    if (budgetMs <= 0) return -1;
+    const ULONGLONG deadline = entry + (ULONGLONG)budgetMs;
+    // Model CN HidDev::SetOutputAndReadBounded: the control send and the read wait share the one
+    // budget from entry. The send can consume at most the budget; the read wait only sees what is
+    // left after the send. When the send alone uses/exceeds the budget no reply is accepted or read.
+    const int sendCost = fake.sendCostMs > budgetMs ? budgetMs : fake.sendCostMs;
+    if (sendCost > 0) Sleep((DWORD)sendCost);
+    int result = -1;
+    if (!fake.sendFail && fake.sendCostMs < budgetMs) {
+        const long long left = (long long)deadline - (long long)GetTickCount64();
+        if (left > 0) result = DeliverAfterSend(buf, (int)left);
     }
-    if (delay > 0) Sleep((DWORD)delay);
-    buf = fake.replies.front();
-    fake.replies.erase(fake.replies.begin());
-    return (int)buf.size();
+    Expect(GetTickCount64() - entry <= (ULONGLONG)budgetMs + 20,
+           "SetOutputAndReadBounded returns inside its shared send+read budget (wide wall-clock guard)");
+    return result;
 }
 int HidDev::Read(std::vector<BYTE>& buf, int timeoutMs) {
     ++fake.reads;
@@ -504,81 +552,110 @@ void TestDeadlines() {
         Expect(fake.readTimeouts[0] > 0 && fake.readTimeouts[0] <= 800 - 100,
                "the continued listen gets only the remaining part of the original 800 ms budget");
 
-    // Open/flush and the bounded internal send consume most of the overall 4000 ms deadline. The
-    // first read wait must be capped by what remains after reserving the full 1000 ms send. A reply
-    // arriving inside that capped wait is accepted, and too little budget is left to reserve the
-    // product-name query, so the known fallback name is used.
+    // Open/flush leaves a tight overall budget. A send of 500 ms and a reply after 200 ms more fit
+    // inside the shared 800 ms exchange budget; too little of the overall budget is left to reserve
+    // the product-name query, so the known fallback name is used.
     Reset();
     PollContext late;
     const HidColl cl = Collection();
     late.colls = { cl };
     fake.flushDelayMs = 2350;
-    fake.sendCostMs = 1000;
-    fake.replyDelayMs = 250;
+    fake.sendCostMs = 500;
+    fake.replyDelayMs = 200;
     fake.replies = { Numbered(73) };
     PollVgn(late);
     const ULONGLONG lateElapsed = fake.openAt != 0 ? GetTickCount64() - fake.openAt : 0;
     if (!fake.sendTimeouts.empty())
-        Expect(fake.sendTimeouts[0] > 0 && fake.sendTimeouts[0] <= 700,
-               "the first read wait is capped by what remains after the bounded 1000 ms send");
+        Expect(fake.sendTimeouts[0] > 0 && fake.sendTimeouts[0] <= 800,
+               "the budgeted first call receives at most the remaining 800 ms exchange budget");
     ExpectInt(fake.productQueries, 0, "too little budget left skips the product query instead of overrunning");
     CheckObservation(late, cl, 73, L"VGN OMNISOUND (ZHOUTING)",
-                     "a reply inside the capped wait is accepted and uses the fallback name");
+                     "send plus reply inside the shared budget is accepted and uses the fallback name");
     Expect(lateElapsed <= 4000 + 500, "the whole poll stays inside the 4000 ms budget (wide wall-clock guard)");
 }
 
 void TestSetOutputAndReadBudget() {
-    // Slow Open/Flush leaves less than the bounded internal send time. No positive read wait can
-    // fit with a 1000 ms send inside the overall deadline, so no call may be started and the reply
-    // that would only become ready after the deadline must not be accepted.
+    // Shared 800 ms exchange budget: a 500 ms send leaves only about 300 ms to wait, so a reply that
+    // becomes ready 500 ms after the send (about 1000 ms after entry) must be rejected. The old
+    // SetOutputAndRead (send bounded separately, then a fresh timeout) or a total-only budget would
+    // accept this late value.
     Reset();
-    PollContext noRoom;
-    noRoom.colls = { Collection() };
-    fake.flushDelayMs = 3300;
-    fake.sendCostMs = 1000;
-    fake.replies = { Numbered(70) };
-    PollVgn(noRoom);
-    const ULONGLONG noRoomElapsed = fake.openAt != 0 ? GetTickCount64() - fake.openAt : 0;
-    ExpectInt(fake.sends, 0, "no send starts when the bounded send plus a positive read wait cannot fit");
-    Expect(noRoom.observations.empty() && noRoom.claimed.empty() && noRoom.claimedInstances.empty(),
-           "a reply after a too-slow send is not accepted and produces no claim");
-    ExpectInt(fake.productQueries, 0, "no product query is made when the exchange cannot fit");
-    Expect(noRoomElapsed <= 4000 + 400,
-           "opening, flushing and giving up stay inside the overall budget (wide wall-clock guard)");
+    PollContext lateValue;
+    lateValue.colls = { Collection() };
+    fake.sendCostMs = 500;
+    fake.replyDelayMs = 500;
+    fake.replies = { Numbered(66) };
+    PollVgn(lateValue);
+    const ULONGLONG lateValueElapsed = fake.openAt != 0 ? GetTickCount64() - fake.openAt : 0;
+    ExpectInt(fake.legacySends, 0, "the driver uses SetOutputAndReadBounded, not the old timeout-after-send call");
+    ExpectInt(fake.sends, 1, "one budgeted request is sent");
+    Expect(lateValue.observations.empty() && lateValue.claimed.empty() && lateValue.claimedInstances.empty(),
+           "a reply arriving after the shared 800 ms send+first-read budget is rejected");
+    ExpectInt(fake.productQueries, 0, "a rejected late reply never queries the product name");
+    Expect(lateValueElapsed <= 800 + 250,
+           "send and first read wait share the 800 ms budget (wide wall-clock guard)");
 
-    // With the full overall budget, a send control transfer taking its full 1000 ms still lets a
-    // valid reply through inside the deadline, and the product name can still be shown.
+    // The send itself exceeds the 800 ms exchange budget: cancel, do not read, do not accept.
     Reset();
-    PollContext slowSend;
-    const HidColl cs = Collection();
-    slowSend.colls = { cs };
-    fake.sendCostMs = 1000;
-    fake.replies = { Numbered(84) };
-    PollVgn(slowSend);
-    CheckObservation(slowSend, cs, 84, fake.product,
-                     "a valid reply after a 1000 ms send is accepted inside the overall deadline");
-    ExpectInt(fake.productQueries, 1, "the product name is queried after a valid reading when the budget allows");
+    PollContext slowSendOverBudget;
+    slowSendOverBudget.colls = { Collection() };
+    fake.sendCostMs = 900;
+    fake.replies = { Numbered(67) };
+    PollVgn(slowSendOverBudget);
     const ULONGLONG slowSendElapsed = fake.openAt != 0 ? GetTickCount64() - fake.openAt : 0;
-    Expect(slowSendElapsed <= 4000 + 500,
-           "the send, read wait and product query stay inside the budget (wide wall-clock guard)");
+    ExpectInt(fake.legacySends, 0, "the over-budget send still goes through the budgeted method");
+    ExpectInt(fake.sends, 1, "the over-budget send is attempted once");
+    ExpectInt(fake.reads, 0, "a send that consumes the whole exchange budget is not followed by a read");
+    Expect(slowSendOverBudget.observations.empty() && slowSendOverBudget.claimed.empty() &&
+               slowSendOverBudget.claimedInstances.empty(),
+           "a send longer than the exchange budget never accepts a reply or claims");
+    ExpectInt(fake.productQueries, 0, "an over-budget send never queries the product name");
+    Expect(slowSendElapsed <= 800 + 250,
+           "an over-budget send is cancelled inside the 800 ms budget (wide wall-clock guard)");
 
-    // Tight overall budget: a reply that would only arrive after the capped read wait (past the
-    // overall deadline) is not accepted, and no claim or product-name query is produced.
+    // A 500 ms send leaves about 300 ms; a reply ready after 250 ms is accepted at about 750 ms,
+    // and the product name is still queried from the remaining overall budget.
+    Reset();
+    PollContext insideBudget;
+    const HidColl cs = Collection();
+    insideBudget.colls = { cs };
+    fake.sendCostMs = 500;
+    fake.replyDelayMs = 250;
+    fake.replies = { Numbered(68) };
+    PollVgn(insideBudget);
+    const ULONGLONG insideBudgetElapsed = fake.openAt != 0 ? GetTickCount64() - fake.openAt : 0;
+    ExpectInt(fake.legacySends, 0, "the in-budget slow send also uses the budgeted method");
+    if (!fake.sendTimeouts.empty())
+        Expect(fake.sendTimeouts[0] > 0 && fake.sendTimeouts[0] <= 800,
+               "the budgeted call receives at most the remaining 800 ms exchange budget");
+    CheckObservation(insideBudget, cs, 68, fake.product,
+                     "a reply inside the remaining wait after a 500 ms send is accepted");
+    ExpectInt(fake.productQueries, 1, "a valid in-budget reading can still query the product name");
+    Expect(insideBudgetElapsed <= 800 + 250,
+           "send, read wait and reply stay inside the shared 800 ms exchange budget (wide wall-clock guard)");
+
+    // Slow Open/Flush (3300 ms): only about 700 ms of the overall 4000 ms remains, so that caps the
+    // exchange budget. A 500 ms send leaves about 200 ms; a reply at about 400 ms is rejected and
+    // the total stays within the overall deadline.
     Reset();
     PollContext lateReply;
     lateReply.colls = { Collection() };
-    fake.flushDelayMs = 2350;
-    fake.sendCostMs = 1000;
-    fake.replyDelayMs = 700;
-    fake.replies = { Numbered(71) };
+    fake.flushDelayMs = 3300;
+    fake.sendCostMs = 500;
+    fake.replyDelayMs = 400;
+    fake.replies = { Numbered(69) };
     PollVgn(lateReply);
     const ULONGLONG lateReplyElapsed = fake.openAt != 0 ? GetTickCount64() - fake.openAt : 0;
-    ExpectInt(fake.sends, 1, "a tight overall budget still gets exactly one bounded request");
+    ExpectInt(fake.legacySends, 0, "the slow preamble path still uses the budgeted method");
+    ExpectInt(fake.sends, 1, "the slow preamble path attempts one bounded request");
     Expect(lateReply.observations.empty() && lateReply.claimed.empty() && lateReply.claimedInstances.empty(),
-           "a reply that arrives only after the overall deadline is rejected without a claim");
+           "a reply that would arrive after the overall-capped exchange budget is rejected without a claim");
     ExpectInt(fake.productQueries, 0, "a timed-out exchange never queries the product name");
-    Expect(lateReplyElapsed <= 4000 + 400,
-           "the send plus the capped read wait do not overrun the 4000 ms deadline (wide wall-clock guard)");
+    if (!fake.sendTimeouts.empty())
+        Expect(fake.sendTimeouts[0] > 0 && fake.sendTimeouts[0] <= 720,
+               "the exchange budget is capped by the remaining part of the 4000 ms overall deadline");
+    Expect(lateReplyElapsed <= 4000 + 300,
+           "the slow preamble plus shared exchange budget stay within 4000 ms (wide wall-clock guard)");
 }
 
 }  // namespace
