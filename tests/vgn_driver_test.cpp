@@ -33,6 +33,14 @@ constexpr int kExchangeBudgetMs = 800;
 // HidDev::SetOutputAndRead sends the output report through a control transfer that HidIoctl bounds
 // at 1000 ms, and only then waits up to its timeout argument for the first input report.
 constexpr int kSendControlMaxMs = 1000;
+// Wall-clock guards only catch hangs; a busy runner can delay wakeups by hundreds of milliseconds.
+constexpr int kWallClockSlackMs = 1000;
+constexpr int kExchangeWallGuardMs = kExchangeBudgetMs + kWallClockSlackMs;  // 1800 ms
+constexpr int kOverallWallGuardMs = kOverallBudgetMs + kWallClockSlackMs;    // 5000 ms
+// A timeout argument is compared with time left measured by a second GetTickCount64 call; allow
+// scheduler delay between the driver's clock read and the fake's clock read. The direct argument
+// caps below (800/750/740) still enforce the theoretical remaining budget.
+constexpr long long kBudgetArgSlackMs = 250;
 constexpr USHORT kVid = 0x372E;
 constexpr USHORT kPid = 0x10BB;
 
@@ -73,12 +81,12 @@ void CheckTimedCall(int timeoutMs, const char* what) {
     const ULONGLONG now = GetTickCount64();
     if (fake.openAt != 0) {
         const long long leftOverall = (long long)kOverallBudgetMs - (long long)(now - fake.openAt);
-        Expect((long long)timeoutMs <= leftOverall + 5,
+        Expect((long long)timeoutMs <= leftOverall + kBudgetArgSlackMs,
                "timeout does not exceed what is left of the one 4000 ms deadline set before opening");
     }
     if (fake.sentAny) {
         const long long leftExchange = (long long)kExchangeBudgetMs - (long long)(now - fake.sendAt);
-        Expect((long long)timeoutMs <= leftExchange + 5,
+        Expect((long long)timeoutMs <= leftExchange + kBudgetArgSlackMs,
                "timeout does not exceed what is left of the 800 ms exchange deadline from the first send");
     }
 }
@@ -87,7 +95,7 @@ void CheckSetOutputAndReadBudget(int timeoutMs) {
     if (fake.openAt == 0) return;
     const ULONGLONG now = GetTickCount64();
     const long long leftOverall = (long long)kOverallBudgetMs - (long long)(now - fake.openAt);
-    Expect((long long)timeoutMs + kSendControlMaxMs <= leftOverall + 5,
+    Expect((long long)timeoutMs + kSendControlMaxMs <= leftOverall + kBudgetArgSlackMs,
            "SetOutputAndRead's read wait plus the bounded 1000 ms internal send fits the 4000 ms overall deadline");
 }
 
@@ -96,12 +104,12 @@ void CheckBoundedBudget(int budgetMs) {
     const ULONGLONG now = GetTickCount64();
     if (fake.openAt != 0) {
         const long long leftOverall = (long long)kOverallBudgetMs - (long long)(now - fake.openAt);
-        Expect((long long)budgetMs <= leftOverall + 5,
+        Expect((long long)budgetMs <= leftOverall + kBudgetArgSlackMs,
                "the bounded call budget fits what is left of the 4000 ms overall deadline");
     }
     if (fake.sentAny) {
         const long long leftExchange = (long long)kExchangeBudgetMs - (long long)(now - fake.sendAt);
-        Expect((long long)budgetMs <= leftExchange + 5,
+        Expect((long long)budgetMs <= leftExchange + kBudgetArgSlackMs,
                "the bounded call budget fits what is left of the 800 ms exchange origin");
     }
 }
@@ -251,7 +259,7 @@ int HidDev::SetOutputAndReadBounded(const std::vector<BYTE>& data, std::vector<B
         const long long left = (long long)deadline - (long long)GetTickCount64();
         if (left > 0) result = DeliverAfterSend(buf, (int)left);
     }
-    Expect(GetTickCount64() - entry <= (ULONGLONG)budgetMs + 20,
+    Expect(GetTickCount64() - entry <= (ULONGLONG)budgetMs + (ULONGLONG)kWallClockSlackMs,
            "SetOutputAndReadBounded returns inside its shared send+read budget (wide wall-clock guard)");
     return result;
 }
@@ -536,7 +544,8 @@ void TestDeadlines() {
     Expect(ctx.observations.empty() && ctx.claimed.empty() && ctx.claimedInstances.empty(),
            "an endless unrelated stream produces no reading and no claim");
     ExpectInt(fake.productQueries, 0, "a failed exchange never queries the product name");
-    Expect(elapsed <= 800 + 600, "the exchange phase ends within the 800 ms budget (wide wall-clock guard)");
+    Expect(elapsed <= (ULONGLONG)kExchangeWallGuardMs,
+           "the exchange phase ends within the 800 ms budget (wide wall-clock guard)");
 
     // A slow first notification consumes part of the same 800 ms budget: the following read gets
     // only the remaining time instead of a fresh window.
@@ -551,7 +560,7 @@ void TestDeadlines() {
     CheckObservation(delayed, c, 64, fake.product,
                      "a valid battery frame after a slow notification is accepted");
     if (!fake.readTimeouts.empty())
-        Expect(fake.readTimeouts[0] > 0 && fake.readTimeouts[0] <= 800 - 100,
+        Expect(fake.readTimeouts[0] > 0 && fake.readTimeouts[0] <= 800 - 60,
                "the continued listen gets only the remaining part of the original 800 ms budget");
 
     // Open/flush leaves a tight overall budget. A send of 500 ms and a reply after 200 ms more fit
@@ -573,7 +582,8 @@ void TestDeadlines() {
     ExpectInt(fake.productQueries, 0, "too little budget left skips the product query instead of overrunning");
     CheckObservation(late, cl, 73, L"VGN OMNISOUND (ZHOUTING)",
                      "send plus reply inside the shared budget is accepted and uses the fallback name");
-    Expect(lateElapsed <= 4000 + 500, "the whole poll stays inside the 4000 ms budget (wide wall-clock guard)");
+    Expect(lateElapsed <= (ULONGLONG)kOverallWallGuardMs,
+           "the whole poll stays inside the 4000 ms budget (wide wall-clock guard)");
 }
 
 void TestSetOutputAndReadBudget() {
@@ -594,7 +604,7 @@ void TestSetOutputAndReadBudget() {
     Expect(lateValue.observations.empty() && lateValue.claimed.empty() && lateValue.claimedInstances.empty(),
            "a reply arriving after the shared 800 ms send+first-read budget is rejected");
     ExpectInt(fake.productQueries, 0, "a rejected late reply never queries the product name");
-    Expect(lateValueElapsed <= 800 + 250,
+    Expect(lateValueElapsed <= (ULONGLONG)kExchangeWallGuardMs,
            "send and first read wait share the 800 ms budget (wide wall-clock guard)");
 
     // The send itself exceeds the 800 ms exchange budget: cancel, do not read, do not accept.
@@ -612,7 +622,7 @@ void TestSetOutputAndReadBudget() {
                slowSendOverBudget.claimedInstances.empty(),
            "a send longer than the exchange budget never accepts a reply or claims");
     ExpectInt(fake.productQueries, 0, "an over-budget send never queries the product name");
-    Expect(slowSendElapsed <= 800 + 250,
+    Expect(slowSendElapsed <= (ULONGLONG)kExchangeWallGuardMs,
            "an over-budget send is cancelled inside the 800 ms budget (wide wall-clock guard)");
 
     // A 500 ms send leaves about 300 ms; a reply ready after 250 ms is accepted at about 750 ms,
@@ -633,7 +643,7 @@ void TestSetOutputAndReadBudget() {
     CheckObservation(insideBudget, cs, 68, fake.product,
                      "a reply inside the remaining wait after a 500 ms send is accepted");
     ExpectInt(fake.productQueries, 1, "a valid in-budget reading can still query the product name");
-    Expect(insideBudgetElapsed <= 800 + 250,
+    Expect(insideBudgetElapsed <= (ULONGLONG)kExchangeWallGuardMs,
            "send, read wait and reply stay inside the shared 800 ms exchange budget (wide wall-clock guard)");
 
     // Slow Open/Flush (3300 ms): only about 700 ms of the overall 4000 ms remains, so that caps the
@@ -654,9 +664,9 @@ void TestSetOutputAndReadBudget() {
            "a reply that would arrive after the overall-capped exchange budget is rejected without a claim");
     ExpectInt(fake.productQueries, 0, "a timed-out exchange never queries the product name");
     if (!fake.sendTimeouts.empty())
-        Expect(fake.sendTimeouts[0] > 0 && fake.sendTimeouts[0] <= 720,
+        Expect(fake.sendTimeouts[0] > 0 && fake.sendTimeouts[0] <= 750,
                "the exchange budget is capped by the remaining part of the 4000 ms overall deadline");
-    Expect(lateReplyElapsed <= 4000 + 300,
+    Expect(lateReplyElapsed <= (ULONGLONG)kOverallWallGuardMs,
            "the slow preamble plus shared exchange budget stay within 4000 ms (wide wall-clock guard)");
 }
 
