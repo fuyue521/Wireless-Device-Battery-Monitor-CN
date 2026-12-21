@@ -41,6 +41,7 @@ struct FakeTransport {
     bool openOk = true;
     bool sendFail = false;  // SetOutputAndRead returns -1, like a failed write or no reply
     std::wstring product = L"VGN OMNISOUND (ZHOUTING) 2.4 GHz";
+    int openDelayMs = 0;   // time Open takes before it returns success
     int flushDelayMs = 0;
     int sendCostMs = 0;    // actual time the internal send control transfer takes (<= 1000 ms)
     int sendDelayMs = 0;   // delay after the send before the first reply is ready (inside the read wait)
@@ -201,6 +202,7 @@ bool HidDev::Open(const HidColl& c) {
     ++fake.opens;
     fake.openedPaths.push_back(c.path);
     fake.openAt = GetTickCount64();
+    if (fake.openDelayMs > 0) Sleep((DWORD)fake.openDelayMs);
     if (!fake.openOk) return false;
     c_ = c;
     return true;
@@ -658,6 +660,52 @@ void TestSetOutputAndReadBudget() {
            "the slow preamble plus shared exchange budget stay within 4000 ms (wide wall-clock guard)");
 }
 
+void TestOpenDeadline() {
+    // Open itself consumes the whole overall deadline: after it returns, no Flush, request, read,
+    // product-name query, observation or claim may follow. The old code called the untimed Flush
+    // immediately after Open.
+    Reset();
+    PollContext expiredInOpen;
+    expiredInOpen.colls = { Collection() };
+    fake.openDelayMs = 4100;
+    fake.replies = { Numbered(74) };
+    PollVgn(expiredInOpen);
+    ExpectInt(fake.opens, 1, "the matching collection is opened once");
+    ExpectInt(fake.flushes, 0, "no Flush is issued after Open when the overall deadline has already passed");
+    Expect(fake.sends == 0 && fake.reads == 0 && fake.productQueries == 0,
+           "an expired Open is followed by no request, read or product query");
+    Expect(expiredInOpen.observations.empty() && expiredInOpen.claimed.empty() &&
+               expiredInOpen.claimedInstances.empty(),
+           "an Open that exhausts the deadline produces no observation and no claim");
+
+    // Open still leaves budget: the normal path flushes the queue and reports the reading.
+    Reset();
+    PollContext openInTime;
+    const HidColl c = Collection();
+    openInTime.colls = { c };
+    fake.openDelayMs = 500;
+    fake.replies = { Numbered(74) };
+    PollVgn(openInTime);
+    ExpectInt(fake.flushes, 1, "Open with budget remaining still flushes the queue");
+    CheckObservation(openInTime, c, 74, fake.product, "an Open within the deadline continues normally");
+
+    // Open leaves budget but Flush consumes the rest: no bounded request, read, product name,
+    // observation or claim may follow.
+    Reset();
+    PollContext expiredInFlush;
+    expiredInFlush.colls = { Collection() };
+    fake.flushDelayMs = 4100;
+    fake.replies = { Numbered(75) };
+    PollVgn(expiredInFlush);
+    ExpectInt(fake.opens, 1, "the collection is opened before the flush overrun");
+    ExpectInt(fake.flushes, 1, "Flush is still attempted while Open left budget");
+    Expect(fake.sends == 0 && fake.reads == 0 && fake.productQueries == 0,
+           "a Flush that exhausts the overall deadline is followed by no request, read or product name");
+    Expect(expiredInFlush.observations.empty() && expiredInFlush.claimed.empty() &&
+               expiredInFlush.claimedInstances.empty(),
+           "a Flush that exhausts the deadline produces no observation and no claim");
+}
+
 }  // namespace
 
 int main() {
@@ -670,6 +718,7 @@ int main() {
     TestProductNameAndFallback();
     TestDeadlines();
     TestSetOutputAndReadBudget();
+    TestOpenDeadline();
     if (failures != 0) {
         std::fprintf(stderr, "VGN driver tests failed: %d expectation(s)\n", failures);
         return 1;
