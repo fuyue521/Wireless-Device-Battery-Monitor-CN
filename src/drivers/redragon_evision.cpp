@@ -61,6 +61,8 @@ bool ReadBattery(const HidColl& c, int& percent, bool& charging)
         const int timeout = RemainingMs(exchangeDeadline);
         if (timeout <= 0) return false;
         const int n = d.Read(reply, timeout);
+        // Timeout or immediate read error ends this attempt; do not spin until the deadline.
+        if (n < 0) return false;
         // Malformed, short, keep-alive and non-matching frames are noise: skip and keep waiting
         // in the same absolute budget. A matched reply with out-of-range values is terminal.
         if (n < 10 || reply.size() < static_cast<size_t>(n)) continue;
