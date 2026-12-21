@@ -13,3 +13,12 @@
 | 耳机 / 手柄 | HECATE G5 Max、MOJHON 手柄、XIBERIA K03S、DARKRIM SHADOW 等 |
 
 完整型号清单见源码 `src/drivers/` 下各驱动的注释（每个文件头部都标注了协议出处）。
+
+## I-CHIP 无线键盘（接收器 `056D:C077`）
+
+- 链路与范围：2.4 GHz 接收器，仅匹配接口 1、厂商用途页 `FF00`、用途 `0001`、输入/输出报告均为 64 字节且无特征报告的 `056D:C077` collection；不包含其他 I-CHIP / Yunzii / MageGee PID。上游先例记录了 Yunzii B87 与 MageGee Light87 接收器，仅作协议来源，不是 CN 实机验证。
+- 只读依据：只发送一次 64 字节电量查询 `0A 05 00…`，不写灯光、模式或设置，不重发电量请求。只接受回显 `0A 05`、至少 16 字节且电量为 1–100 的回复；`millivolts` 取设备报告的原始电压字节 × 100（例如 `0x2A` → 4200 mV），不用于估算百分比，也不把 0 或越界值夹到有效范围。
+- 观测与失败：成功为内置来源 `Keyboard` 观测，`via` 为 `2.4 GHz receiver`，不表示充电、满电或休眠，宽限 0；显示名优先产品字符串，为空或含通用 `receiver` 名称时回退 `I-CHIP wireless keyboard`。失败不产生观测、claim 或产品名查询，不跨轮缓存。
+- 协议记录：上游 `2c90c5c` 的 `src/drivers/ichip_keyboard.cpp` / `tests/ichip_keyboard_driver_test.cpp`，以及公开协议记录 [battery_reader.py](https://github.com/jordan-lee-code/yunzii-applet/blob/main/battery_reader.py)。
+- 已知限制：只承诺单个键盘的型号级单实例身份；同型号第二把键盘/接收器或“接收器 + 线缆”不分别识别，显示名和 HID 路径不是身份，详见[设备身份与实例限制](identity_instance_limitations.md)。
+- **未实机验证**。
