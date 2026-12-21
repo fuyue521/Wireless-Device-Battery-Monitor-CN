@@ -29,7 +29,7 @@ Single-context layout: GLOSSARY.md and docs/adr/ at the repo root. See `docs/age
 ## Repo docs
 
 - Adding or changing a device driver, CI, or build behavior: read `CONTRIBUTING.md`.
-- Cutting a release: follow `README.md` 的「发布新版本」, and create `docs/release-notes/vX.Y.Z.md` from `docs/release-notes/TEMPLATE.md` before tagging.
+- Cutting a release: follow `docs/releasing.md` 的「发布新版本」, and create `docs/release-notes/vX.Y.Z.md` from `docs/release-notes/TEMPLATE.md` before tagging.
 
 ## Rules and enforcement
 
@@ -39,6 +39,7 @@ Single-context layout: GLOSSARY.md and docs/adr/ at the repo root. See `docs/age
 | CI and release run the same static checks. | `ci.yml` and `release.yml` both call `scripts/check-static.sh` |
 | A version tag ships a filled `docs/release-notes/vX.Y.Z.md`. | `scripts/check-static.sh <tag>` from `release.yml` |
 | README installer filename and test count match the tree. | `scripts/check-version.sh` and `scripts/check-static.sh` |
+| README is a short front door (≤ 150 lines / 7000 characters) and every relative link in it resolves; details live in `docs/*.md` and are linked from the README. | `scripts/check-docs.py` via `scripts/check-static.sh` |
 | External PR safety checks run from the default branch without executing PR code. | `pr-safety.yml` (`workflow_run` after `ci`) |
 | Local agent-only files (`.dsh/`, `.AGENT`, `.claude/`, `CLAUDE.md`) stay untracked and unpublished. | `scripts/check-static.sh` rejects them if tracked |
 | Docs and contributor examples use the current observation API and never reference removed `PollAllDevices()`, `legacy_observations`, or `ctx.Add(DeviceStatus, ...)`. | `scripts/check-static.sh` |
