@@ -128,6 +128,7 @@ void PollMl903Nearlink(PollContext& ctx);  // Thunderobot ML903 NearLink (369B:0
 void PollPressPlayIcarus(PollContext& ctx);  // Press Play ICARUS V2 / AJAZZ AJ159NL P NearLink
 void PollRapoo(PollContext& ctx);     // Rapoo VT gaming mice incl. VT1 Pro Max (passive battery reports)
 void PollAreson(PollContext& ctx);    // Areson 25A7 receivers (Redragon M913 / M915)
+void PollRedragonEvision(PollContext& ctx);  // Redragon Evision receiver 320F:226F, FF1C:0092
 void PollMchose(PollContext& ctx);    // MCHOSE mice (L7 / M7 / A7 / K7 families, VID 5253)
 void PollMachenike(PollContext& ctx); // Machenike L7 Arctic / L7 Mix, receiver 248A:FF4C and cable FF4E
 void PollNiceboy(PollContext& ctx);   // Niceboy MW400 on its 248A:FA02 receiver (before the other 248A pollers)

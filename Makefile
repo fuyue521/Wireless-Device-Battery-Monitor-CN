@@ -86,6 +86,7 @@ solakaka_driver_test_SOURCES := src/drivers/solakaka.cpp
 scyrox_driver_test_SOURCES := src/drivers/scyrox.cpp
 ml903_nearlink_driver_test_SOURCES := src/drivers/ml903_nearlink.cpp
 pressplay_icarus_driver_test_SOURCES := src/drivers/pressplay_icarus.cpp
+redragon_evision_driver_test_SOURCES := src/drivers/redragon_evision.cpp src/identity.cpp src/reconcile.cpp
 
 # Tests that do not need the Win32 CXXFLAGS keep their original standalone flags.
 rapoo_protocol_test_CXXFLAGS := -std=c++17 -O2 -Wall

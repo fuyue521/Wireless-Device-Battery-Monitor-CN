@@ -99,6 +99,7 @@ void PollEveryDriver(PollContext& ctx) {
     PollMchoseA5(ctx);   // MCHOSE first-generation A5 mice (VID 2023)
     PollRapoo(ctx);
     PollAreson(ctx);
+    PollRedragonEvision(ctx);  // exact 320F:226F FF1C:0092 receiver; before generic fallbacks
     PollMchoseG3(ctx);
     PollMsi(ctx);
     PollMachenike(ctx);  // before Ajazz in PollMiscMice, which shares the L7's 248A vendor id
