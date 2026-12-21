@@ -37,9 +37,10 @@ constexpr size_t kVoltageOffset = 15;
 constexpr size_t kMinimumReplyLength = kVoltageOffset + 1;
 constexpr ULONGLONG kTotalBudgetMs = 4000;
 constexpr ULONGLONG kExchangeBudgetMs = 1000;
-// HidProduct's overlapped HidIoctl is bounded by kCtrlTimeoutMs = 1000 ms in hid.cpp. Only spend
-// that control transfer when this much remains of the collection's single total deadline.
-constexpr ULONGLONG kProductQueryBudgetMs = 1000;
+// HidProduct opens a handle, runs an overlapped HidIoctl bounded by kCtrlTimeoutMs = 1000 ms in
+// hid.cpp, then closes the handle. Reserve 1100 ms so that whole control transfer (not just its
+// IOCTL timeout) fits before the collection's single total deadline; otherwise keep the fallback.
+constexpr ULONGLONG kProductQueryBudgetMs = 1100;
 
 const wchar_t* const kFallbackName = L"I-CHIP wireless keyboard";
 
@@ -66,8 +67,10 @@ bool AwaitReading(HidDev& d, ULONGLONG exchangeEnd, int& percent, int& millivolt
         const LONGLONG remaining = (LONGLONG)exchangeEnd - (LONGLONG)GetTickCount64();
         if (remaining <= 0)
             return false;
+        // A failed Read is a timeout or transport error, not a malformed frame. End this round
+        // immediately rather than spinning on a handle that may fail without consuming its timeout.
         if (d.Read(reply, (int)remaining) < 0)
-            continue;
+            return false;
         if (reply.size() < kMinimumReplyLength || reply[0] != kReportId || reply[1] != kBatteryCommand)
             continue;
         const BYTE level = reply[kPercentOffset];
