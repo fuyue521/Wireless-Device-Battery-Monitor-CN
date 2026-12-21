@@ -14,11 +14,14 @@
 //
 // Budget: one absolute deadline of 4000 ms per matching collection is taken before Open. The whole
 // exchange (the first read wait and the continued listening after unrelated notifications) shares
-// one origin and at most 800 ms, capped by the overall deadline. Every timeout argument is positive
-// and is only the time left in that same budget; unrelated frames, parse failures and timeouts do
-// not reset it. HidProduct is a control transfer bounded internally by 1000 ms (kCtrlTimeoutMs in
-// hid.cpp) and has no timeout argument, so it is only called when at least 1050 ms of the overall
-// budget remain; otherwise the already known fallback name is used.
+// one origin and at most 800 ms, capped by the overall deadline. HidDev::SetOutputAndRead first
+// sends the output report through a control transfer bounded by 1000 ms (kCtrlTimeoutMs in hid.cpp)
+// and only then waits up to its timeout argument, so the first read wait is additionally capped by
+// overallDeadline - 1000 ms: the bounded send and the wait stay inside the same 4000 ms deadline.
+// Every timeout argument is positive and is only the time left in that same budget; unrelated
+// frames, parse failures and timeouts do not reset it. HidProduct is another control transfer
+// bounded internally by 1000 ms and has no timeout argument, so it is only called when at least
+// 1050 ms of the overall budget remain; otherwise the already known fallback name is used.
 #include "drivers.h"
 
 namespace {
@@ -31,6 +34,7 @@ constexpr BYTE kReportId = 0x55;
 constexpr BYTE kReadBattery = 0x65;
 constexpr ULONGLONG kOverallBudgetMs = 4000;
 constexpr ULONGLONG kExchangeBudgetMs = 800;
+constexpr ULONGLONG kSendControlMaxMs = 1000;  // HidDev::SetOutputAndRead's SET_OUTPUT_REPORT ioctl bound (hid.cpp kCtrlTimeoutMs)
 constexpr LONGLONG kNameQueryReserveMs = 1050;  // HidProduct's bounded control transfer is 1000 ms
 const wchar_t* const kFallbackName = L"VGN OMNISOUND (ZHOUTING)";
 
@@ -62,7 +66,14 @@ bool QueryBattery(HidDev& d, ULONGLONG overallDeadline, int& percent) {
     // overall 4000 ms budget (open/flush are already paid for out of that same deadline).
     ULONGLONG exchangeEnd = GetTickCount64() + kExchangeBudgetMs;
     if (exchangeEnd > overallDeadline) exchangeEnd = overallDeadline;
-    const int firstWait = RemainingMs(exchangeEnd);
+
+    // HidDev::SetOutputAndRead sends the output report through its own control transfer bounded by
+    // 1000 ms and only afterwards waits up to `timeoutMs` for the first input report. Reserve that
+    // full bounded send out of the same overall deadline before choosing the first read wait, so
+    // send + wait cannot push the call past the 4000 ms deadline even after a slow Open/Flush.
+    const ULONGLONG sendGuardEnd = overallDeadline > kSendControlMaxMs ? overallDeadline - kSendControlMaxMs : 0;
+    const ULONGLONG firstWaitEnd = exchangeEnd < sendGuardEnd ? exchangeEnd : sendGuardEnd;
+    const int firstWait = RemainingMs(firstWaitEnd);
     if (firstWait <= 0) return false;
 
     std::vector<BYTE> reply;
