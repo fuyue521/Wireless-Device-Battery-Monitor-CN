@@ -10,6 +10,7 @@
 | 蓝牙设备 | 任何 Windows 能报电量的蓝牙外设 |
 | 手机 | 通过 Phone Link 连接的手机电量 |
 | 国产键鼠 | ATK/VXE、玄派 PD87M（`320F:5088` 2.4G 接收器，支持电量及充电状态）、MCHOSE（含 K99 V3 `3837:3033`、Mix 87-III `3837:300D` 键盘与 A5 Pro/Pro Max）、Rapoo、Kysona、Pulsar、G-Wolves、Endgame、VAXEE、WLmouse、Finalmouse、AULA（含 F99 MAX、X9 Ultra 鼠标）、iLovBee B98（`258A:01BB` 2.4G 接收器）、SONiX（含 FEFC `0C45:FEFC`）、Redragon/Areson、Delux/Ajazz（含 AK992、AJ200/AJ200P）、Attack Shark、达尔优、雷柏、PMOKEY WAVE 75（WOBKEY）、Akko V9 Dash Pro / Dash V9 Ultra、VGN Dragonfly Turbo、CROCIRIS X7、DEXP GS Flare、Fantech Raigor、DARKRIM SHADOW、Solakaka SM809 Pro、Scyrox V12M、Thunderobot ML903 NearLink、Press Play ICARUS V2、AJAZZ AJ159NL P 等 |
+| Redragon Evision 接收器 | `320F:226F` 的 `FF1C:0092` collection（K1NG M999 等仅为代表型号，共享 PID 不代表具体型号）：2.4 GHz 接收器，只读查询真实百分比与充电态（状态 1/2 为充电，不推断满电）；无有效读数时报告休眠、当前百分比未知并保留 1800 秒宽限。固定显示名 `Redragon wireless mouse`。仅承诺单个接收器对应单个鼠标的型号级单实例身份；同型号多个鼠标/接收器或接收器加线缆不分别识别。**未实机验证。** |
 | 耳机 / 手柄 | HECATE G5 Max、MOJHON 手柄、XIBERIA K03S、DARKRIM SHADOW 等 |
 | VGN 耳机 | VGN OMNISOUND（ZHOUTING）`372E:10BB` 2.4 GHz 接收器：只读查询，仅支持此型号/此接收器（不含线缆变体与 Siren V2）；单实例/型号级身份只承诺一个接收器对应一个耳机，同型号第二耳机或接收器、接收器加线缆不分别识别，显示名/连接路径/产品字符串不参与身份；未实机验证 |
 
