@@ -77,6 +77,7 @@ void PollEveryDriver(PollContext& ctx) {
     PollNinjutso(ctx);
     PollSprime(ctx);
     PollVgnV98Pro(ctx);
+    PollVgn(ctx);        // VGN OMNISOUND (ZHOUTING) headset on its 372E:10BB 2.4 GHz receiver, exact ids only
     PollAkko(ctx);       // Akko V9 Dash Pro / Dash V9 Ultra receivers (before Rongyuan)
     PollRongyuan(ctx);
     PollVgnTurbo(ctx);   // VGN Dragonfly Turbo (391D kc2), before PollSonix / VGN ids
