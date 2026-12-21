@@ -464,7 +464,7 @@ int main()
         ExpectCommonObservation(ctx.observations[0], L"I-CHIP wireless keyboard");
         assert(ctx.IsClaimed(kVid, kPid) && ctx.IsInstanceClaimed(c.path));
         CheckBudget(started);
-        assert(elapsed < 4000);
+        assert(elapsed < kWideWallBoundMs);
     }
     // Enough remaining budget (> 1100 ms) still performs the same 1100 ms product-name call and
     // finishes the whole observation within 4000 ms.
@@ -485,7 +485,7 @@ int main()
         assert(productQueries == 1 && productPath == c.path);
         assert(ctx.IsClaimed(kVid, kPid) && ctx.IsInstanceClaimed(c.path));
         CheckBudget(started);
-        assert(elapsed < 4000);
+        assert(elapsed < kWideWallBoundMs);
     }
 
     // Every hard collection condition is required. Rejected collections cause no HID I/O at all.
