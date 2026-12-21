@@ -12,15 +12,19 @@
 // lighting or mode, so no other request is sent (not even for the name or compatibility).
 // 未实机验证 / not verified on hardware in CN.
 //
-// Budget: one absolute deadline of 4000 ms per matching collection is taken before Open. The whole
-// exchange (the output control send, the wait for the first reply and the continued listening after
-// unrelated notifications) shares one origin and at most 800 ms, capped by the overall deadline.
-// SetOutputAndReadBounded is given only that remaining exchange budget and charges its control
-// send, first read wait and cancellation against it; continued Read calls use the same exchangeEnd
-// and never get a fresh window. Every timeout argument is positive and is only the time left in the
-// same budget; unrelated frames, parse failures and timeouts do not reset it. HidProduct is another
-// control transfer bounded internally by 1000 ms and has no timeout argument, so it is only called
-// when at least 1050 ms of the overall budget remain; otherwise the fallback name is used.
+// Budget (cooperative, not a real-time hard guarantee): one deadline of 4000 ms per matching
+// collection is taken before Open. The exchange (output control send wait, first reply wait and
+// continued listening after unrelated notifications) takes its waiting timeouts from one origin and
+// at most 800 ms, capped by the overall deadline. SetOutputAndReadBounded is given only that
+// remaining exchange budget and takes its send wait and first read wait from it; continued Read
+// calls use the same exchangeEnd and never get a fresh window. Every timeout argument is positive
+// and is only the time left in the same budget; unrelated frames, parse failures and timeouts do
+// not reset it. As with the existing HID primitives, cancel/reap after CancelIoEx
+// (GetOverlappedResult(TRUE)), synchronously completing IOCTLs, OS scheduling and HidProduct's
+// CreateFile/Close cannot be pre-empted, so the wall clock can exceed the budget when the driver or
+// OS stalls. HidProduct uses the existing 1000 ms cooperative control bound and has no timeout
+// argument, so it is only called when at least 1050 ms of the overall budget remain; otherwise the
+// already known fallback name is used.
 #include "drivers.h"
 
 namespace {
@@ -71,9 +75,10 @@ bool QueryBattery(HidDev& d, ULONGLONG overallDeadline, int& percent) {
     std::vector<BYTE> reply;
     // One read-only request: report ID 0x55, payload 0x65 0x01. The collection has no interrupt OUT
     // pipe, so it goes out with HidD_SetOutputReport and the first reply comes back from the same
-    // call. SetOutputAndReadBounded charges its control send, first read wait and cancellation
-    // against this one remaining exchange budget, so a slow send cannot extend the 800 ms origin.
-    // It is never sent again, not even after an unrelated frame or a timeout.
+    // call. SetOutputAndReadBounded takes its send wait and first read wait from this one remaining
+    // exchange budget, so a slow send cannot extend the 800 ms waiting origin (non-pre-emptible
+    // completion/cancel reap can still delay return; see the header). It is never sent again, not
+    // even after an unrelated frame or a timeout.
     if (d.SetOutputAndReadBounded({ kReportId, kReadBattery, 0x01 }, reply, exchangeBudget) < 0) return false;
     BatteryReply state = ParseBattery(reply, percent);
     if (state == BatteryReply::Invalid) return false;
@@ -105,6 +110,9 @@ void PollVgn(PollContext& ctx) {
 
         HidDev d;
         if (!d.Open(*c)) continue;
+        // Open is a non-pre-emptible device operation: if it used up the whole overall budget, do
+        // not issue the untimed Flush or anything else for this collection.
+        if (RemainingMs(deadline) <= 0) continue;
         d.Flush();
 
         int percent = 0;

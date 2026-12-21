@@ -73,8 +73,9 @@ constexpr DWORD kCtrlTimeoutMs = 1000;
 // failure, never retried here. CancelIoEx(h, &ov) cancels this OVERLAPPED only, so a read armed by
 // SetOutputAndRead on the same handle keeps running. On timeout GetOverlappedResult(TRUE) waits for
 // the aborted request to be reaped, because the OVERLAPPED/event must outlive it (the same sequence
-// GetFeatureByte has used). The optional timeout lets SetOutputAndReadBounded share one budget
-// between this control send and its read wait without changing any existing caller's semantics.
+// GetFeatureByte has used). The optional timeout lets SetOutputAndReadBounded bound this control
+// send's cooperative wait by the remaining shared budget instead of the full kCtrlTimeoutMs,
+// without changing any existing caller's semantics.
 bool HidIoctl(HANDLE h, DWORD code, void* in, DWORD inLen, void* out, DWORD outLen, DWORD* returned,
               DWORD timeoutMs = kCtrlTimeoutMs) {
     DWORD ignored = 0;
@@ -243,8 +244,11 @@ int HidDev::SetOutputAndRead(const std::vector<BYTE>& data, std::vector<BYTE>& b
 
 int HidDev::SetOutputAndReadBounded(const std::vector<BYTE>& data, std::vector<BYTE>& buf, int budgetMs) {
     if (!ok() || !overlapped_ || !c_.inLen() || !c_.outLen() || data.empty() || budgetMs <= 0) return -1;
-    // One absolute deadline from entering this method: the output control send, the wait for the
-    // first input report and cancelling/reaping the armed read all share `budgetMs`.
+    // Cooperative bounded exchange, not a real-time hard guarantee: the wait for the output control
+    // send and the wait for the first input report use only what remains of budgetMs measured from
+    // method entry. CancelIoEx followed by GetOverlappedResult(TRUE) to reap, a synchronously
+    // completing IOCTL and OS scheduling cannot be pre-empted, so the wall clock can exceed
+    // budgetMs if the driver stalls (the same limitation as the other HID primitives).
     const ULONGLONG deadline = GetTickCount64() + (ULONGLONG)budgetMs;
     std::vector<BYTE> out(c_.outLen(), 0);
     memcpy(out.data(), data.data(), std::min(out.size(), data.size()));
@@ -267,8 +271,9 @@ int HidDev::SetOutputAndReadBounded(const std::vector<BYTE>& data, std::vector<B
             done = GetOverlappedResult(h_, &ov, &got, FALSE) != FALSE;
         }
         if (!done) {
-            // Budget exhausted (or send/read failed): cancel and reap the armed read; never accept a
-            // reply that only completes at or after the deadline.
+            // Budget exhausted (or send/read failed): cancel and reap the armed read. The reap is
+            // not pre-emptible and gets no further timeout; never accept a reply completing at/after
+            // the budget.
             CancelIoEx(h_, &ov);
             GetOverlappedResult(h_, &ov, &got, TRUE);
         }
