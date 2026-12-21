@@ -15,7 +15,7 @@
 
 - [使用说明](docs/usage.md)：安装、用法、命令行、已知限制
 - [支持设备](docs/devices.md)：支持的品牌与型号
-- [开发与构建](docs/development.md)：构建、49 个单元测试、打包、目录结构、翻译
+- [开发与构建](docs/development.md)：构建、53 个单元测试、打包、目录结构、翻译
 - [发布流程](docs/releasing.md)：CI、发版步骤与版本号规则
 - [上游关系与改动记录](docs/changes.md)：GPLv3 修改声明、本分支相对上游的改动
 - [参与贡献](CONTRIBUTING.md) · [更新日志](docs/release-notes/)
