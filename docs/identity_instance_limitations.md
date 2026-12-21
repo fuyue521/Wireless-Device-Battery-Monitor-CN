@@ -59,3 +59,4 @@ They are recorded here as the exceptions required by the identity migration.
 | fallback | `headsetcontrol.cpp` | JSON result identifies a model by VID/PID only, not a physical unit. |
 | fallback | `generic.cpp` HID | Standard HID battery usage exposes no model-level instance id; the old model key is kept. |
 | fallback | `xinput.cpp` | XInput slots are distinct; a model with the same PID in another backend can only be distinguished by slot. |
+| P1 | `ichip_keyboard.cpp` | 只承诺单个键盘的型号级单实例身份（内置来源 + `056D:C077`）；同型号第二个键盘/接收器或接收器加线缆不分别识别；显示名、产品字符串和 HID 路径不是身份，不改身份归并核心（未实机验证）。 |
