@@ -17,6 +17,7 @@ constexpr int kWideWallBoundMs = 4500;  // only a hang guard, not a timing requi
 struct Frame {
     std::vector<BYTE> raw;
     int delayMs = 0;
+    bool error = false;
 };
 
 struct TimedTimeout {
@@ -117,6 +118,13 @@ void Feed(std::vector<BYTE> raw, int delayMs = 0)
     Frame f;
     f.raw = std::move(raw);
     f.delayMs = delayMs;
+    script.push_back(std::move(f));
+}
+
+void FeedError()
+{
+    Frame f;
+    f.error = true;
     script.push_back(std::move(f));
 }
 
@@ -221,6 +229,8 @@ int HidDev::Read(std::vector<BYTE>& out, int timeoutMs)
     }
     Frame f = std::move(script.front());
     script.pop_front();
+    if (f.error)
+        return -1;
     if (f.delayMs > 0)
         Sleep((DWORD)f.delayMs);
     // Same buffer contract as CN's HidDev::Read: at most inLen bytes, and a leading zero
@@ -409,6 +419,73 @@ int main()
         assert(events.size() == 4 && events.back() == L"read");
         CheckBudget(started);
         assert(elapsed < kWideWallBoundMs);
+    }
+    // A Read that fails immediately (e.g. a bad handle) ends this round after exactly one Read:
+    // it must not spin until the exchange deadline or accept a later frame, and must not emit an
+    // observation, claim or product-name query.
+    {
+        Reset();
+        HidColl c = Collection();
+        PollContext ctx;
+        ctx.colls = { c };
+        FeedError();
+        Feed(Reply(80, 0x2A));
+        const ULONGLONG started = GetTickCount64();
+        PollIChipKeyboard(ctx);
+        const ULONGLONG elapsed = GetTickCount64() - started;
+        assert(ctx.observations.empty());
+        assert(!ctx.IsClaimed(kVid, kPid) && ctx.claimedInstances.empty());
+        assert(openAttempts.size() == 1 && flushCount == 1);
+        assert(writes.size() == 1 && writes[0] == Request());
+        assert(readCalls.size() == 1);
+        assert(productQueries == 0 && productPath.empty());
+        CheckBudget(started);
+        assert(elapsed < 250);
+    }
+    // Regression: HidProduct is a bounded 1000 ms IOCTL plus CreateFileW/CloseHandle overhead.
+    // With only ~1080 ms left (just short of the safer 1100 ms reserve), the old >=1000 ms
+    // guard issued the product query; a 1100 ms product call then crossed the 4000 ms deadline.
+    {
+        Reset();
+        flushDelayMs = 2920;
+        productDelayMs = 1100;
+        productString = L"Yunzii B87";
+        HidColl c = Collection();
+        PollContext ctx;
+        ctx.colls = { c };
+        Feed(Reply(60, 0x2A));
+        const ULONGLONG started = GetTickCount64();
+        PollIChipKeyboard(ctx);
+        const ULONGLONG elapsed = GetTickCount64() - started;
+        assert(ctx.observations.size() == 1);
+        assert(ctx.observations[0].percent == 60 && ctx.observations[0].millivolts == 4200);
+        assert(productQueries == 0);
+        assert(productPath.empty());
+        ExpectCommonObservation(ctx.observations[0], L"I-CHIP wireless keyboard");
+        assert(ctx.IsClaimed(kVid, kPid) && ctx.IsInstanceClaimed(c.path));
+        CheckBudget(started);
+        assert(elapsed < 4000);
+    }
+    // Enough remaining budget (> 1100 ms) still performs the same 1100 ms product-name call and
+    // finishes the whole observation within 4000 ms.
+    {
+        Reset();
+        flushDelayMs = 2600;
+        productDelayMs = 1100;
+        productString = L"Yunzii B87";
+        HidColl c = Collection();
+        PollContext ctx;
+        ctx.colls = { c };
+        Feed(Reply(60, 0x2A));
+        const ULONGLONG started = GetTickCount64();
+        PollIChipKeyboard(ctx);
+        const ULONGLONG elapsed = GetTickCount64() - started;
+        assert(ctx.observations.size() == 1);
+        ExpectCommonObservation(ctx.observations[0], L"Yunzii B87");
+        assert(productQueries == 1 && productPath == c.path);
+        assert(ctx.IsClaimed(kVid, kPid) && ctx.IsInstanceClaimed(c.path));
+        CheckBudget(started);
+        assert(elapsed < 4000);
     }
 
     // Every hard collection condition is required. Rejected collections cause no HID I/O at all.
