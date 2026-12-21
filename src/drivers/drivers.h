@@ -69,6 +69,7 @@ void PollAjazzAk992(PollContext& ctx);  // AJAZZ AK992 on the Telink 2.4 GHz rec
 void PollAjazzAj200p(PollContext& ctx);  // AJAZZ AJ200 / AJ200P 2.4 GHz receivers (VID 363C)
 void PollAula(PollContext& ctx);      // AULA F75 / F87 Pro / F99 / HERO 68 Air keyboards (before Kysona)
 void PollIlovbee(PollContext& ctx);  // iLovBee B98 keyboard on the 258A:01BB 2.4 GHz receiver
+void PollSinowealthReceiver(PollContext& ctx);  // Sinowealth 258A:002F receiver, read-only feature reports
 void PollAulaHeadset(PollContext& ctx);  // AULA A7Pro 2.4 GHz headset
 void PollAulaMouse(PollContext& ctx);    // AULA X9 Ultra mouse on the shared 320F:22A0 receiver
 void PollPmoWave75(PollContext& ctx);  // PMOKEY WAVE 75 (WOBKEY) on the 36B0:3002 2.4 GHz receiver
