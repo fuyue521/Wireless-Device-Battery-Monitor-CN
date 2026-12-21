@@ -86,7 +86,7 @@ GPLv3 的授权是永久且不可撤销的，上游更新或下线都不影响�
 
 ## 安装
 
-从 [Releases](https://github.com/fuyue521/Wireless-Device-Battery-Monitor-CN/releases/latest) 下载 `Wireless-Device-Battery-Monitor-CN-Setup-1.2.1.exe`，按中文向导安装即可，**不需要管理员权限**。便携版和详细安装说明见[使用说明](docs/usage.md#安装)。
+从 [Releases](https://github.com/fuyue521/Wireless-Device-Battery-Monitor-CN/releases/latest) 下载 `Wireless-Device-Battery-Monitor-CN-Setup-1.2.2.exe`，按中文向导安装即可，**不需要管理员权限**。便携版和详细安装说明见[使用说明](docs/usage.md#安装)。
 
 ## 许可与致谢
 
