@@ -13,15 +13,14 @@
 // 未实机验证 / not verified on hardware in CN.
 //
 // Budget: one absolute deadline of 4000 ms per matching collection is taken before Open. The whole
-// exchange (the first read wait and the continued listening after unrelated notifications) shares
-// one origin and at most 800 ms, capped by the overall deadline. HidDev::SetOutputAndRead first
-// sends the output report through a control transfer bounded by 1000 ms (kCtrlTimeoutMs in hid.cpp)
-// and only then waits up to its timeout argument, so the first read wait is additionally capped by
-// overallDeadline - 1000 ms: the bounded send and the wait stay inside the same 4000 ms deadline.
-// Every timeout argument is positive and is only the time left in that same budget; unrelated
-// frames, parse failures and timeouts do not reset it. HidProduct is another control transfer
-// bounded internally by 1000 ms and has no timeout argument, so it is only called when at least
-// 1050 ms of the overall budget remain; otherwise the already known fallback name is used.
+// exchange (the output control send, the wait for the first reply and the continued listening after
+// unrelated notifications) shares one origin and at most 800 ms, capped by the overall deadline.
+// SetOutputAndReadBounded is given only that remaining exchange budget and charges its control
+// send, first read wait and cancellation against it; continued Read calls use the same exchangeEnd
+// and never get a fresh window. Every timeout argument is positive and is only the time left in the
+// same budget; unrelated frames, parse failures and timeouts do not reset it. HidProduct is another
+// control transfer bounded internally by 1000 ms and has no timeout argument, so it is only called
+// when at least 1050 ms of the overall budget remain; otherwise the fallback name is used.
 #include "drivers.h"
 
 namespace {
@@ -34,7 +33,6 @@ constexpr BYTE kReportId = 0x55;
 constexpr BYTE kReadBattery = 0x65;
 constexpr ULONGLONG kOverallBudgetMs = 4000;
 constexpr ULONGLONG kExchangeBudgetMs = 800;
-constexpr ULONGLONG kSendControlMaxMs = 1000;  // HidDev::SetOutputAndRead's SET_OUTPUT_REPORT ioctl bound (hid.cpp kCtrlTimeoutMs)
 constexpr LONGLONG kNameQueryReserveMs = 1050;  // HidProduct's bounded control transfer is 1000 ms
 const wchar_t* const kFallbackName = L"VGN OMNISOUND (ZHOUTING)";
 
@@ -62,25 +60,21 @@ int RemainingMs(ULONGLONG end) {
 
 // False for every failed or invalid exchange; `percent` is only meaningful on true.
 bool QueryBattery(HidDev& d, ULONGLONG overallDeadline, int& percent) {
-    // The exchange phase gets at most 800 ms from this point, never more than what is left of the
-    // overall 4000 ms budget (open/flush are already paid for out of that same deadline).
+    // The exchange phase (output control send, first reply wait and continued listening) gets one
+    // origin and at most 800 ms from it, never more than what is left of the overall 4000 ms budget
+    // (open/flush are already paid for out of that same deadline).
     ULONGLONG exchangeEnd = GetTickCount64() + kExchangeBudgetMs;
     if (exchangeEnd > overallDeadline) exchangeEnd = overallDeadline;
-
-    // HidDev::SetOutputAndRead sends the output report through its own control transfer bounded by
-    // 1000 ms and only afterwards waits up to `timeoutMs` for the first input report. Reserve that
-    // full bounded send out of the same overall deadline before choosing the first read wait, so
-    // send + wait cannot push the call past the 4000 ms deadline even after a slow Open/Flush.
-    const ULONGLONG sendGuardEnd = overallDeadline > kSendControlMaxMs ? overallDeadline - kSendControlMaxMs : 0;
-    const ULONGLONG firstWaitEnd = exchangeEnd < sendGuardEnd ? exchangeEnd : sendGuardEnd;
-    const int firstWait = RemainingMs(firstWaitEnd);
-    if (firstWait <= 0) return false;
+    const int exchangeBudget = RemainingMs(exchangeEnd);
+    if (exchangeBudget <= 0) return false;
 
     std::vector<BYTE> reply;
     // One read-only request: report ID 0x55, payload 0x65 0x01. The collection has no interrupt OUT
     // pipe, so it goes out with HidD_SetOutputReport and the first reply comes back from the same
-    // call. It is never sent again, not even after an unrelated frame or a timeout.
-    if (d.SetOutputAndRead({ kReportId, kReadBattery, 0x01 }, reply, firstWait) < 0) return false;
+    // call. SetOutputAndReadBounded charges its control send, first read wait and cancellation
+    // against this one remaining exchange budget, so a slow send cannot extend the 800 ms origin.
+    // It is never sent again, not even after an unrelated frame or a timeout.
+    if (d.SetOutputAndReadBounded({ kReportId, kReadBattery, 0x01 }, reply, exchangeBudget) < 0) return false;
     BatteryReply state = ParseBattery(reply, percent);
     if (state == BatteryReply::Invalid) return false;
     if (state == BatteryReply::Valid) return true;
