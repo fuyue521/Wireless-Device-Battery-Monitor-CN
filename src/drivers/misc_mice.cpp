@@ -11,6 +11,10 @@
 //    and attackshark-battery-windows do: a read/write open fails while a vendor app holds it without
 //    sharing write access. `--dump` also prints the raw frames it sends, to add models such as the
 //    Moxanic Lumi G1 whose receiver (1D57:FA60) was not read yet.
+//    GM3323D (1D57:FA60, product "GM3323D") broadcasts the same 5-byte shape with event 40
+//    and its level in tens (0-10), not 0-100: "03 00 40 01 09" is 90% on battery, and
+//    "03 01 40 01 0A" is 100% with the USB cable attached (byte 1 = 01 on USB power).
+//    Verified on hardware against the GM3323D official app.
 //  * Ajazz AJ179 family (VID 249A receiver, 248A cable, interface 2): unnumbered 32-byte report,
 //    command 10 (device info, answered by the receiver): reply [10][00 = ok]..., [4..7] model id,
 //    [12] charging, [13] percent, [14] mouse connected (receiver), [31] = sum([4..30]).
@@ -199,6 +203,8 @@ struct XentaListener {
     int ardorCandidate = -1;
     int ardorCandidateCount = 0;
     ULONGLONG ardorConfirmedAt = 0;
+    bool gm3323dCandidate = false;  // USB product string == "GM3323D"
+    bool gm3323d = false;           // product string AND the observed GM3323D frame shape
 };
 std::map<std::wstring, XentaListener> g_xenta;  // by collection path
 
@@ -219,6 +225,7 @@ void PollXenta(PollContext& ctx) {
             if (fresh) {
                 l.dev = std::make_unique<HidDev>();
                 if (!l.dev->OpenReadOnly(*c)) { g_xenta.erase(c->path); continue; }
+                l.gm3323dCandidate = pid == 0xFA60 && HidProduct(*c) == L"GM3323D";
             }
             // Take everything queued since the last poll; a new listener waits for two frames.
             ULONGLONG until = GetTickCount64() + (fresh ? 5000 : 0);
@@ -264,11 +271,17 @@ void PollXenta(PollContext& ctx) {
             xenta_protocol::BatteryReport frame;
             if (!xenta_protocol::ParseBatteryReport(l.last, frame)) continue;
             BYTE code = frame.model, st = frame.state, level = frame.level;
+            // Require both the USB product name and the observed frame shape before
+            // treating a receiver as GM3323D; a shared FA60 receiver with a different
+            // device/payload keeps its original name and decoding.
+            l.gm3323d = l.gm3323dCandidate && frame.event == 0x40 &&
+                (code == 0x00 || code == 0x01) && st == 0x01 &&
+                level >= 1 && level <= 10;
             const XentaModel* model = nullptr;
             for (const auto& m : kXentaModels)
                 if (m.code == code) model = &m;
             DeviceObservation o = MakeObservation(0x1D57, pid, L"xenta:" + Hex4(pid), instance);
-            o.name = model ? model->name : L"Wireless mouse";
+            o.name = l.gm3323d ? L"GM3323D" : (model ? model->name : L"Wireless mouse");
             o.kind = DeviceKind::Mouse;
             o.via = cable ? L"USB cable" : L"2.4 GHz receiver";
             bool agreed = l.prev == l.last;
@@ -297,6 +310,9 @@ void PollXenta(PollContext& ctx) {
             } else if (agreed) {
                 if (model && model->tens) {
                     if (level >= 1 && level <= 10) o.percent = level * 10;
+                } else if (l.gm3323d) {
+                    o.percent = level * 10;
+                    o.charging = code == 0x01;
                 } else if (st == 0x01 && level >= 1 && level <= 100) {
                     o.percent = level;
                 }
