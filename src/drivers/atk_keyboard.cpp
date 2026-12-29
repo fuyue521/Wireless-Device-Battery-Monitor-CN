@@ -13,14 +13,80 @@
 // Its official 64-byte status request starts 04 20 00 1A 06 00 00 00. The reply echoes that header,
 // with percent at byte 8 and charging at byte 9 (0 unplugged, 1 charging, both captured at 53%).
 // PD87M also accepts the ATK request, but uses the captured query on each normal application poll.
+// VGN V98pro V2 (2.4 GHz receiver 320F:5088) also shares this Evision ("weisheng") FF1C:0092 channel.
+// Protocol source: official VGN VHUB 4.0.11 (WsServe::getElectricQuantity / readBuffer) plus live
+// hardware probes on a VGN V98pro V2 2.4G Dongle (awake battery reading and asleep RF-timeout NAK).
+//   Request (64 B): [04][00][00][1A][06][00][00][00][00 ...] (read-only WsCmd.GetBatterLevel)
+//   Reply   (64 B): [04][00][00][1A][06][00][00][00][percent 0..100][charging 0/1/2][00 ...]
+//   Asleep  (64 B): [04][00][00][FF][06][00 ...] returned by the dongle after ~1000 ms when asleep.
+// Only the 2.4 GHz receiver (320F:5088) is enabled here; USB cable mode (320F:5055) is not enabled.
 #include "drivers.h"
 
 #include <algorithm>
+#include <climits>
 
 namespace {
 
 constexpr USHORT kVid = 0x320F, kReceiver = 0x5088, kCable = 0x5055;
 constexpr ULONGLONG kReceiverIntervalMs = 10 * 60 * 1000;
+constexpr ULONGLONG kVgnV98ProV2OverallBudgetMs = 4000;
+constexpr ULONGLONG kVgnV98ProV2ExchangeBudgetMs = 1500;
+
+int RemainingMs(ULONGLONG end) {
+    const ULONGLONG now = GetTickCount64();
+    if (now >= end) return 0;
+    const ULONGLONG left = end - now;
+    return left > static_cast<ULONGLONG>(INT_MAX) ? INT_MAX : static_cast<int>(left);
+}
+
+std::wstring TrimTrailingSpaces(std::wstring name) {
+    while (!name.empty() && name.back() == L' ') name.pop_back();
+    return name;
+}
+
+bool IsVgnV98ProV2Receiver(const std::wstring& product) {
+    const std::wstring trimmed = TrimTrailingSpaces(product);
+    // "VGN V98pro V2 2.4G Dongle" is verified on hardware and in VGN VHUB 4.0.11 deviceList;
+    // "VGN V98 PRO V2 2.4G Dongle" is the alternate dongleName in VGN VHUB 4.0.11 (未实机验证).
+    return _wcsicmp(trimmed.c_str(), L"VGN V98pro V2 2.4G Dongle") == 0 ||
+           _wcsicmp(trimmed.c_str(), L"VGN V98 PRO V2 2.4G Dongle") == 0;
+}
+
+bool ReadVgnV98ProV2Battery(const HidColl& c, ULONGLONG overallDeadline, int& percent, bool& charging) {
+    if (RemainingMs(overallDeadline) <= 0) return false;
+    HidDev d;
+    if (!d.Open(c)) return false;
+    if (RemainingMs(overallDeadline) <= 0) return false;
+    d.Flush();
+
+    const ULONGLONG exchangeDeadline =
+        std::min(overallDeadline, GetTickCount64() + kVgnV98ProV2ExchangeBudgetMs);
+    std::vector<BYTE> req(64, 0);
+    req[0] = 0x04;
+    req[3] = 0x1A;  // WsCmd.GetBatterLevel
+    req[4] = 0x06;
+
+    const int writeTimeout = std::min(RemainingMs(exchangeDeadline), 500);
+    if (writeTimeout <= 0 || !d.Write(req, writeTimeout)) return false;
+
+    std::vector<BYTE> r;
+    for (;;) {
+        const int left = RemainingMs(exchangeDeadline);
+        if (left <= 0) return false;
+        const int n = d.Read(r, left);
+        // Timeout or immediate read error ends this attempt; do not spin until the deadline.
+        if (n < 0) return false;
+        if (n != 64 || r.size() < 64) continue;
+        // Dongle RF timeout NAK when the keyboard is asleep or switched off: stop waiting now.
+        if (r[0] == 0x04 && r[1] == req[1] && r[2] == req[2] && r[3] == 0xFF && r[4] == req[4])
+            return false;
+        if (!std::equal(req.begin(), req.begin() + 8, r.begin())) continue;
+        if (r[8] > 100 || r[9] > 2) return false;
+        percent = r[8];
+        charging = r[9] == 1 || r[9] == 2;
+        return true;
+    }
+}
 
 bool ReadBattery(const HidColl& c, int& percent, bool& charging, bool pd87m) {
     static USHORT seq = 0;
@@ -80,10 +146,42 @@ bool PollPd87m(PollContext& ctx) {
     return handled;
 }
 
+// Polls every VGN V98pro V2 2.4 GHz receiver; returns true when at least one observation was emitted.
+bool PollVgnV98ProV2(PollContext& ctx) {
+    if (ctx.IsClaimed(kVid, kReceiver)) return false;
+    bool handled = false;
+    for (const HidColl* c : ctx.Find(kVid, kReceiver, [](const HidColl& c) {
+             return c.iface == 1 && c.page() == 0xFF1C && c.usage() == 0x0092 &&
+                    c.inLen() == 64 && c.outLen() == 64 && c.featLen() == 0;
+         })) {
+        if (ctx.IsInstanceClaimed(*c)) continue;
+        // One absolute deadline of at most 4 s per matching collection, starting before the
+        // product-string control transfer so name lookup and battery exchange share one budget.
+        const ULONGLONG overallDeadline = GetTickCount64() + kVgnV98ProV2OverallBudgetMs;
+        if (!IsVgnV98ProV2Receiver(HidProduct(*c))) continue;
+        // One vendor collection per receiver: its path is the stable instance hint, so two
+        // receivers are reported independently instead of stopping after the first.
+        DeviceObservation o;
+        o.identity.source = DeviceSource::Builtin;
+        o.identity.vid = kVid;
+        o.identity.pid = kReceiver;
+        o.identity.instance = c->path;
+        o.name = L"VGN V98pro V2";
+        o.kind = DeviceKind::Keyboard;
+        o.via = L"2.4 GHz receiver";
+        o.graceSec = 1800;
+        if (!ReadVgnV98ProV2Battery(*c, overallDeadline, o.percent, o.charging)) o.asleep = true;
+        ctx.Add(o, c->path);
+        handled = true;
+    }
+    return handled;
+}
+
 }  // namespace
 
 void PollAtkKeyboard(PollContext& ctx) {
     bool handledReceiver = PollPd87m(ctx);
+    if (PollVgnV98ProV2(ctx)) handledReceiver = true;
     static ULONGLONG lastAsk = 0;
     static int lastPercent = -1;
     static bool lastCharging = false;
