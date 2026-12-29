@@ -1,8 +1,9 @@
-// Exercise the shared FK5275/ATK keyboard driver with captured PD87M replies and a simulated transport.
+// Exercise the shared FK5275/ATK/VGN Evision keyboard driver with captured replies and a simulated transport.
 #include "../src/drivers/drivers.h"
 
 #include <cassert>
 #include <cstdio>
+#include <cwchar>
 #include <map>
 
 namespace {
@@ -10,7 +11,13 @@ namespace {
 std::map<std::wstring, std::vector<std::vector<BYTE>>> replies;
 std::vector<std::vector<BYTE>> writes;
 int opens = 0;
-bool openOk = true, writeOk = true;
+int reads = 0;
+bool openOk = true, writeOk = true, immediateReadFail = false;
+
+bool IsVgnCollection(const HidColl& c) {
+    const std::wstring& s = c.product.empty() ? c.path : c.product;
+    return _wcsnicmp(s.c_str(), L"VGN V98", 7) == 0 || _wcsnicmp(c.path.c_str(), L"vgn", 3) == 0;
+}
 
 HidColl Collection(const wchar_t* path = L"PD87M 2.4G", USHORT pid = 0x5088, const wchar_t* product = nullptr) {
     HidColl c;
@@ -42,12 +49,36 @@ std::vector<BYTE> Reply(BYTE percent = 53, BYTE charging = 0) {
     return reply;
 }
 
+std::vector<BYTE> VgnRequest() {
+    std::vector<BYTE> request(64, 0);
+    request[0] = 0x04;
+    request[3] = 0x1A;
+    request[4] = 0x06;
+    return request;
+}
+
+std::vector<BYTE> VgnReply(BYTE percent = 0x49, BYTE charging = 0) {
+    auto reply = VgnRequest();
+    reply[8] = percent;
+    reply[9] = charging;
+    return reply;
+}
+
+std::vector<BYTE> VgnAsleepNak() {
+    std::vector<BYTE> nak(64, 0);
+    nak[0] = 0x04;
+    nak[3] = 0xFF;
+    nak[4] = 0x06;
+    return nak;
+}
+
 PollContext PollScript(std::vector<HidColl> colls,
                        std::map<std::wstring, std::vector<std::vector<BYTE>>> script,
                        bool claimed = false) {
     replies = std::move(script);
     writes.clear();
     opens = 0;
+    reads = 0;
     PollContext ctx;
     ctx.colls = std::move(colls);
     if (claimed)
@@ -86,7 +117,9 @@ bool HidDev::Write(const std::vector<BYTE>& request, int timeoutMs) {
     return writeOk;
 }
 int HidDev::Read(std::vector<BYTE>& out, int timeoutMs) {
-    assert(timeoutMs > 0 && timeoutMs <= 100);
+    ++reads;
+    assert(timeoutMs > 0 && timeoutMs <= (IsVgnCollection(c_) ? 1500 : 100));
+    if (immediateReadFail) return -1;
     auto& queue = replies[c_.path];
     if (queue.empty()) {
         Sleep(timeoutMs);
@@ -227,5 +260,131 @@ int main() {
         assert(ctx.IsClaimed(0x320F, 0x5088) && ctx.IsClaimed(0x320F, 0x5055));
     }
 
-    std::puts("atk keyboard / PD87M driver test passed");
+    // VGN V98pro V2 2.4G Dongle: real hardware awake reading (0x49 = 73%, not charging) and charging states.
+    {
+        HidColl vgn = Collection(L"VGN V98pro V2 2.4G Dongle");
+        ctx = Poll({ VgnReply(0x49, 0) }, vgn);
+        assert(writes.size() == 1 && writes[0] == VgnRequest());
+        assert(ctx.observations.size() == 1);
+        const auto& o = ctx.observations[0];
+        assert(o.percent == 73 && !o.charging && !o.full && !o.asleep);
+        assert(o.identity.source == DeviceSource::Builtin && o.identity.vid == 0x320F && o.identity.pid == 0x5088);
+        assert(o.identity.legacyKey.empty() && o.identity.instance == vgn.path && o.identity.container.empty());
+        assert(o.name == L"VGN V98pro V2" && o.kind == DeviceKind::Keyboard && o.via == L"2.4 GHz receiver");
+        assert(o.graceSec == 1800);
+        assert(ctx.IsClaimed(0x320F, 0x5088) && ctx.IsInstanceClaimed(vgn.path));
+
+        ctx = Poll({ VgnReply(73, 1) }, vgn);
+        assert(ctx.observations.size() == 1 && ctx.observations[0].percent == 73 &&
+               ctx.observations[0].charging && !ctx.observations[0].full && !ctx.observations[0].asleep);
+        ctx = Poll({ VgnReply(100, 2) }, vgn);
+        assert(ctx.observations.size() == 1 && ctx.observations[0].percent == 100 &&
+               ctx.observations[0].charging && !ctx.observations[0].full);
+        ctx = Poll({ VgnReply(0, 0) }, vgn);
+        assert(ctx.observations.size() == 1 && ctx.observations[0].percent == 0 && !ctx.observations[0].asleep);
+
+        // Case-insensitive product match with trailing spaces, plus VGN VHUB alternate spacing.
+        ctx = Poll({ VgnReply(80, 0) }, Collection(L"vgn-trim", 0x5088, L"vgn v98pro v2 2.4g dongle   "));
+        assert(ctx.observations.size() == 1 && ctx.observations[0].percent == 80);
+        ctx = Poll({ VgnReply(81, 0) }, Collection(L"vgn-alt", 0x5088, L"VGN V98 PRO V2 2.4G Dongle"));
+        assert(ctx.observations.size() == 1 && ctx.observations[0].percent == 81);
+
+        // Asleep RF-timeout NAK (04 00 00 FF 06 ...) ends the attempt immediately and marks asleep.
+        ULONGLONG nakStart = GetTickCount64();
+        ctx = Poll({ VgnAsleepNak(), VgnReply(50, 0) }, vgn);
+        assert(GetTickCount64() - nakStart < 500);
+        assert(reads == 1 && ctx.observations.size() == 1 && ctx.observations[0].asleep &&
+               ctx.observations[0].percent == -1 && !ctx.observations[0].charging &&
+               ctx.observations[0].graceSec == 1800);
+
+        // Skip unrelated, truncated and wrong-header frames; reject out-of-range replies immediately.
+        std::vector<std::vector<BYTE>> vgnNoise = { { 4, 0, 0, 0x1A } };
+        for (size_t i = 0; i < 8; ++i) {
+            auto bad = VgnReply(60, 0);
+            bad[i] ^= 1;
+            vgnNoise.push_back(bad);
+        }
+        auto shortVgn = VgnReply(60, 0);
+        shortVgn.pop_back();
+        vgnNoise.push_back(shortVgn);
+        vgnNoise.push_back(VgnReply(62, 0));
+        ctx = Poll(vgnNoise, vgn);
+        assert(ctx.observations.size() == 1 && ctx.observations[0].percent == 62);
+
+        ctx = Poll({ VgnReply(101, 0), VgnReply(50, 0) }, vgn);
+        assert(reads == 1 && ctx.observations[0].asleep && ctx.observations[0].percent == -1);
+        ctx = Poll({ VgnReply(73, 3), VgnReply(50, 0) }, vgn);
+        assert(reads == 1 && ctx.observations[0].asleep && !ctx.observations[0].charging);
+
+        // Immediate transport read error must not spin until the deadline.
+        immediateReadFail = true;
+        ctx = Poll({ VgnReply(73, 0) }, vgn);
+        immediateReadFail = false;
+        assert(reads == 1 && ctx.observations[0].asleep && ctx.observations[0].percent == -1);
+
+        // Silent timeout stays bounded within the exchange budget and marks asleep.
+        ULONGLONG tStart = GetTickCount64();
+        ctx = Poll({}, vgn);
+        assert(GetTickCount64() - tStart < 2500);
+        assert(reads == 1 && ctx.observations[0].asleep && ctx.observations[0].percent == -1);
+
+        // Open and write failures mark asleep cleanly.
+        openOk = false;
+        ctx = Poll({}, vgn);
+        assert(writes.empty() && ctx.observations[0].asleep);
+        openOk = true;
+        writeOk = false;
+        ctx = Poll({ VgnReply(73, 0) }, vgn);
+        assert(ctx.observations[0].asleep && ctx.observations[0].percent == -1);
+        writeOk = true;
+
+        // Exact matching: other VGN models, cable PID, wrong collection shape or pre-claimed VID/PID are ignored.
+        std::vector<HidColl> vgnRejected = {
+            Collection(L"VGN V98pro 2.4G Dongle"),
+            Collection(L"VGN V98 PRO 2.4G Dongle"),
+            Collection(L"VGN V98pro V3 2.4G Dongle"),
+            Collection(L"VGN S99 2.4G Dongle"),
+            Collection(L"VGN V98pro V2"),
+            Collection(L"VGN V98pro V2", 0x5055),
+            Collection(L"VGN V98pro V2 2.4G Dongle", 0x5055),
+        };
+        auto badColl = vgn; badColl.vid = 0x391D; vgnRejected.push_back(badColl);
+        badColl = vgn; badColl.iface = 0; vgnRejected.push_back(badColl);
+        badColl = vgn; badColl.caps.UsagePage = 0xFFEF; vgnRejected.push_back(badColl);
+        badColl = vgn; badColl.caps.Usage = 0; vgnRejected.push_back(badColl);
+        badColl = vgn; badColl.caps.InputReportByteLength = 32; vgnRejected.push_back(badColl);
+        badColl = vgn; badColl.caps.OutputReportByteLength = 32; vgnRejected.push_back(badColl);
+        badColl = vgn; badColl.caps.FeatureReportByteLength = 64; vgnRejected.push_back(badColl);
+        for (const auto& collection : vgnRejected) {
+            ctx = Poll({ VgnReply(73, 0) }, collection);
+            assert(opens == 0 && writes.empty() && ctx.observations.empty());
+        }
+        ctx = Poll({ VgnReply(73, 0) }, vgn, true);
+        assert(opens == 0 && writes.empty() && ctx.observations.empty());
+
+        // Two VGN V98pro V2 receivers are reported independently by HID path.
+        HidColl a = Collection(L"vgn-a", 0x5088, L"VGN V98pro V2 2.4G Dongle");
+        HidColl b = Collection(L"vgn-b", 0x5088, L"VGN V98pro V2 2.4G Dongle");
+        ctx = PollScript({ a, b }, { { L"vgn-a", { VgnReply(73, 0) } }, { L"vgn-b", { VgnReply(42, 1) } } });
+        assert(writes.size() == 2 && opens == 2 && ctx.observations.size() == 2);
+        assert(ctx.observations[0].identity.instance == L"vgn-a" && ctx.observations[0].percent == 73);
+        assert(ctx.observations[1].identity.instance == L"vgn-b" && ctx.observations[1].percent == 42 &&
+               ctx.observations[1].charging);
+
+        // Coexistence: PD87M receiver + VGN V98pro V2 receiver + ATK V75X cable all report in one pass.
+        HidColl pd = Collection(L"pd87m-co", 0x5088, L"PD87M 2.4G");
+        HidColl vgnCo = Collection(L"vgn-co", 0x5088, L"VGN V98pro V2 2.4G Dongle");
+        HidColl atkCable = Collection(L"ATK V75X", 0x5055);
+        ctx = PollScript({ pd, vgnCo, atkCable },
+                         { { L"pd87m-co", { Reply(64) } },
+                           { L"vgn-co", { VgnReply(73, 0) } },
+                           { L"ATK V75X", { Reply(91, 2) } } });
+        assert(writes.size() == 3 && opens == 3 && ctx.observations.size() == 3);
+        assert(ctx.observations[0].name == L"PD87M" && ctx.observations[0].percent == 64);
+        assert(ctx.observations[1].name == L"VGN V98pro V2" && ctx.observations[1].percent == 73);
+        assert(ctx.observations[2].name == L"ATK V75X" && ctx.observations[2].percent == 91);
+        assert(ctx.IsClaimed(0x320F, 0x5088) && ctx.IsClaimed(0x320F, 0x5055));
+    }
+
+    std::puts("atk keyboard / PD87M / VGN V98pro V2 driver test passed");
 }
